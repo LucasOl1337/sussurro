@@ -255,11 +255,12 @@ class MeetingPanel(ctk.CTkFrame):
                                       justify='left', wraplength=470)
         self.done_meta.grid(row=1, column=0, sticky='ew', pady=(4, 0))
 
-        self.names_frame = ctk.CTkFrame(view, fg_color='transparent')
-        self.names_frame.pack(fill='x', padx=16, pady=(8, 0))
+        # Sem falantes (transcricao vazia ou que falhou) o quadro some: vazio, o CTkFrame
+        # fica com a altura padrao de 200 px e abria um vao entre o titulo e os botoes.
+        self.names_frame = ctk.CTkFrame(view, fg_color='transparent', height=1)
         self.name_vars = {}
 
-        actions = ctk.CTkFrame(view, fg_color='transparent')
+        actions = self.done_actions = ctk.CTkFrame(view, fg_color='transparent')
         actions.pack(fill='x', padx=16, pady=(8, 0))
         self._button(actions, 'Copiar', self._copy, accent=True, width=90).pack(side='left')
         self.play_btn = self._button(actions, 'Ouvir', self._toggle_play, width=70)
@@ -635,6 +636,10 @@ class MeetingPanel(ctk.CTkFrame):
             entry.bind('<FocusOut>', lambda _e: self._apply_names())
             _select_on_focus(entry)
             self.name_vars[label] = var
+        if self.name_vars:
+            self.names_frame.pack(fill='x', padx=16, pady=(8, 0), before=self.done_actions)
+        else:
+            self.names_frame.pack_forget()
         self._render_transcript()
         self._show(self.done_view)
 

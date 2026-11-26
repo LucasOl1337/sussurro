@@ -4482,12 +4482,25 @@ class App:
         card = ctk.CTkFrame(parent, fg_color=SURFACE_2, corner_radius=16)
         card.grid(row=row, column=col, sticky="nsew",
                   padx=(0 if col == 0 else 12, 0), pady=(0, 12))
-        ctk.CTkLabel(card, text=rotulo, text_color=INK_3, anchor="w",
-                     font=self._font(13, "semibold")).pack(fill="x", padx=18, pady=(14, 0))
+        titulo = ctk.CTkLabel(card, text=rotulo, text_color=INK_3, anchor="w", justify="left",
+                              wraplength=150, font=self._font(13, "semibold"))
+        titulo.pack(fill="x", padx=18, pady=(14, 0))
         ctk.CTkLabel(card, text=valor, text_color=INK, anchor="w",
                      font=(self.FONT_SERIF, 30)).pack(fill="x", padx=18, pady=(0, 0))
-        ctk.CTkLabel(card, text=nota, text_color=INK_3, anchor="w", justify="left",
-                     wraplength=150, font=self._font(12)).pack(fill="x", padx=18, pady=(0, 14))
+        legenda = ctk.CTkLabel(card, text=nota, text_color=INK_3, anchor="w", justify="left",
+                               wraplength=150, font=self._font(12))
+        legenda.pack(fill="x", padx=18, pady=(0, 14))
+        # A quebra acompanha a largura do cartao: com 150 fixos, em janela de 1350 ou no
+        # monitor em pe o cartao fica mais estreito e o texto era cortado no meio.
+        card.bind("<Configure>", lambda e, labels=(titulo, legenda): self._wrap_to_card(e, labels),
+                  add=True)
+
+    def _wrap_to_card(self, event, labels):
+        scale = ctk.ScalingTracker.get_widget_scaling(event.widget) or 1.0
+        wrap = max(60, int(event.width / scale) - 36)
+        for label in labels:
+            if label.cget("wraplength") != wrap:
+                label.configure(wraplength=wrap)
 
     def _stats_titulo(self, parent, texto: str, nota: str = ""):
         head = ctk.CTkFrame(parent, fg_color="transparent")
@@ -4563,10 +4576,11 @@ class App:
 
         self._render_cloud_spend()
 
-        # mapa, horas e palavras dividem a linha de baixo: cresce pro lado, nao pra baixo
+        # mapa, horas e palavras dividem a linha de baixo: cresce pro lado, nao pra baixo.
+        # Sem expand: na janela alta (monitor em pe, 2525 px) os cartoes esticavam ate o
+        # rodape e sobrava quase uma tela inteira de cartao vazio.
         baixo = ctk.CTkFrame(self.stats_frame, fg_color="transparent")
-        baixo.pack(fill="both", expand=True)
-        baixo.grid_rowconfigure(0, weight=1)
+        baixo.pack(fill="x", anchor="n")
         baixo.grid_columnconfigure(2, weight=1)  # a lista de palavras pega a sobra
         mapa = ctk.CTkFrame(baixo, fg_color=SURFACE_2, corner_radius=16)
         mapa.grid(row=0, column=0, sticky="nsew", pady=(0, 12))
@@ -4914,6 +4928,13 @@ class App:
             self.meeting_pill.reveal()
 
     def capture_hotkey(self):
+        if self.hotkey._listener is None:
+            # Wayland/Omarchy: nao ha ouvinte global de mouse (MouseHotkey sai cedo) e o
+            # atalho e o bind do Hyprland. Antes o botao ficava esperando um clique que
+            # nunca chegava.
+            self.status.configure(text="No Omarchy o atalho é do Hyprland: troque o botão em "
+                                       "~/.config/hypr/bindings.lua (bind \"Sussurro toggle\").")
+            return
         self.hotkey.capturing = True
         self.status.configure(text="Clique o botao do mouse desejado (meio ou laterais)...")
 
@@ -5218,5 +5239,6 @@ if __name__ == "__main__":
         # toda Toplevel; Text/Entry seguem com o xterm proprio.
         tk.Tk.configure(root, cursor="left_ptr")
         root.option_add("*Toplevel.cursor", "left_ptr")
+    sussurro_widgets.paste_replaces_selection(root)
     App(root)
     root.mainloop()

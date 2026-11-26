@@ -28,6 +28,25 @@ def fresh_dropdown(box):
     return menu
 
 
+# Colar por cima da selecao. No X11 (XWayland incluso) o <<Paste>> padrao do Entry do Tk
+# insere no cursor sem apagar o que esta selecionado: o campo que seleciona tudo ao
+# focar (titulo da reuniao, nomes de quem falou) virava "Milagros ValdesReuniao 15:02"
+# quando o nome chegava colado (o ditado do Sussurro cola com Ctrl+V). Windows e macOS
+# ja trocam a selecao; aqui fica igual.
+ENTRY_PASTE = """
+    catch {
+        catch {%W delete sel.first sel.last}
+        %W insert insert [::tk::GetSelection %W CLIPBOARD]
+        tk::EntrySeeInsert %W
+    }
+"""
+
+
+def paste_replaces_selection(root):
+    """Liga, para todo Entry do app, o colar que substitui o texto selecionado."""
+    root.tk.call("bind", "Entry", "<<Paste>>", ENTRY_PASTE)
+
+
 def apply():
     """Liga o remendo em todo CTkComboBox (uma vez por processo)."""
     global _APPLIED
