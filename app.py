@@ -75,6 +75,8 @@ from sussurro_cuda import _prepare_cuda_libs
 _prepare_cuda_libs()
 
 import customtkinter as ctk
+import sussurro_widgets
+sussurro_widgets.apply()  # lista suspensa que o compositor esticou volta ao tamanho certo
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 from sussurro_compare_ui import ComparisonPanel
