@@ -3918,8 +3918,10 @@ class App:
             photo = tk.PhotoImage(file=str(png))
             root.iconphoto(True, photo)
             root._sussurro_icon = photo
-        root.geometry(f"{min(1180, max(900, root.winfo_screenwidth() - 120))}x"
-                      f"{min(800, max(600, root.winfo_screenheight() - 80))}")
+        k = ctk.ScalingTracker.window_scaling or 1.0
+        screen_w, screen_h = root.winfo_screenwidth() / k, root.winfo_screenheight() / k
+        root.geometry(f"{int(min(1180, max(900, screen_w - 120)))}x"
+                      f"{int(min(800, max(600, screen_h - 80)))}")
 
         self.settings = load_settings()
         self.devices = list_input_devices()
@@ -4051,8 +4053,10 @@ class App:
 
         # status empacotado antes do conteudo (side=bottom) pra nunca ser espremido pra fora
         self.status = ctk.CTkLabel(card, text="Iniciando...", text_color=INK_3, anchor="w",
-                                   font=self._font(13))
+                                   justify="left", wraplength=600, font=self._font(13))
         self.status.pack(side="bottom", fill="x", padx=PADX, pady=(6, 14))
+        # mensagem longa (erro de chave, caminho) quebrava fora da borda do cartao
+        card.bind("<Configure>", lambda e: self._wrap_status(e), add=True)
 
         self.content = ctk.CTkFrame(card, fg_color="transparent")
         self.content.pack(fill="both", expand=True, padx=PADX, pady=(0, 4))
@@ -4113,6 +4117,12 @@ class App:
         self._ui_queue: queue.Queue = queue.Queue()
         self._begin_model_load(dict(self.settings), persist=False)
         root.after(UI_POLL_MS, self._poll)
+
+    def _wrap_status(self, event):
+        scale = ctk.ScalingTracker.get_widget_scaling(event.widget) or 1.0
+        wrap = max(200, int(event.width / scale) - 2 * self.PADX)
+        if self.status.cget("wraplength") != wrap:
+            self.status.configure(wraplength=wrap)
 
     def _font(self, size, weight="regular"):
         """Fonte em pixels (o CTk escala). Sem Figtree, os pesos viram negrito."""
@@ -4229,7 +4239,7 @@ class App:
         saved_device = self.devices.get(self.settings["device_name"])
         current_mic = saved_device.label if saved_device else (names[0] if names else "")
         r, self.mic_help = row("Microfone", "")
-        self.mic = place(self._combo(card, names, current_mic, self._on_mic, width=260), r)
+        self.mic = place(self._combo(card, names, current_mic, self._on_mic, width=320), r)
         self._update_mic_help()
         r, _ = row("Fonte", "O que o ditado escuta. O áudio do PC é sempre a saída padrão "
                             "do sistema.")
@@ -4297,9 +4307,9 @@ class App:
             if self._stats_dirty:
                 self._render_stats()
             if self._geom_antes is None:
-                self._geom_antes = self.root.geometry()
+                self._geom_antes = tk.Tk.wm_geometry(self.root)
         elif self._geom_antes is not None:  # saindo da aba: devolve o tamanho de antes
-            self.root.geometry(self._geom_antes)
+            tk.Tk.wm_geometry(self.root, self._geom_antes)
             self._geom_antes = None
         if name == self._tab:
             return
@@ -4467,7 +4477,9 @@ class App:
         falta_h = self.stats_frame.winfo_reqheight() - self.stats_frame.winfo_height()
         if falta_w <= 0 and falta_h <= 0:
             return
-        atual = re.match(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", self.root.geometry())
+        # pixels crus dos dois lados: winfo_req* e a area do monitor sao pixels, e o
+        # geometry() do CTk devolve unidades escaladas (errava em escala 1,5)
+        atual = re.match(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", tk.Tk.wm_geometry(self.root))
         if not atual:  # janela ainda sem geometria resolvida: tenta no proximo ciclo
             return
         largura, altura, x, y = (int(v) for v in atual.groups())
@@ -4476,7 +4488,7 @@ class App:
         altura = min(altura + max(0, falta_h), base - topo)
         x = max(esq, min(x, dir_ - largura))
         y = max(topo, min(y, base - altura))
-        self.root.geometry(f"{largura}x{altura}+{x}+{y}")
+        tk.Tk.wm_geometry(self.root, f"{largura}x{altura}+{x}+{y}")
 
     def _stat_card(self, parent, rotulo: str, valor: str, nota: str, row: int, col: int):
         card = ctk.CTkFrame(parent, fg_color=SURFACE_2, corner_radius=16)
@@ -4485,8 +4497,11 @@ class App:
         titulo = ctk.CTkLabel(card, text=rotulo, text_color=INK_3, anchor="w", justify="left",
                               wraplength=150, font=self._font(13, "semibold"))
         titulo.pack(fill="x", padx=18, pady=(14, 0))
-        ctk.CTkLabel(card, text=valor, text_color=INK, anchor="w",
-                     font=(self.FONT_SERIF, 30)).pack(fill="x", padx=18, pady=(0, 0))
+        numero = ctk.CTkLabel(card, text=valor, text_color=INK, anchor="w",
+                              font=(self.FONT_SERIF, 30))
+        numero.pack(fill="x", padx=18, pady=(0, 0))
+        # "56min 17s" nao cabia no cartao estreito (janela de 1280 logicos, notebook)
+        card.bind("<Configure>", lambda e, n=numero, v=valor: self._fit_number(e, n, v), add=True)
         legenda = ctk.CTkLabel(card, text=nota, text_color=INK_3, anchor="w", justify="left",
                                wraplength=150, font=self._font(12))
         legenda.pack(fill="x", padx=18, pady=(0, 14))
@@ -4494,6 +4509,17 @@ class App:
         # monitor em pe o cartao fica mais estreito e o texto era cortado no meio.
         card.bind("<Configure>", lambda e, labels=(titulo, legenda): self._wrap_to_card(e, labels),
                   add=True)
+
+    def _fit_number(self, event, label, text):
+        scale = ctk.ScalingTracker.get_widget_scaling(event.widget) or 1.0
+        room = max(40, int(event.width / scale) - 36)
+        size = 30
+        font = tkfont.Font(family=self.FONT_SERIF, size=-size)
+        while size > 16 and font.measure(text) > room:
+            size -= 2
+            font.configure(size=-size)
+        if label.cget("font") != (self.FONT_SERIF, size):
+            label.configure(font=(self.FONT_SERIF, size))
 
     def _wrap_to_card(self, event, labels):
         scale = ctk.ScalingTracker.get_widget_scaling(event.widget) or 1.0
@@ -5229,6 +5255,11 @@ if __name__ == "__main__":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Lucas.Sussurro")
     ctk.set_appearance_mode("light")
     register_bundled_fonts()
+    UI_SCALE = 1.0
+    if not IS_WIN:
+        # notebook em escala 1,5 com force_zero_scaling: sem isto tudo sai em 2/3
+        UI_SCALE = sussurro_widgets.ui_scale(load_settings(), _hypr())
+        sussurro_widgets.apply_ui_scale(UI_SCALE)
     # className no Linux casa com StartupWMClass=Sussurro do .desktop (no Windows o
     # AppUserModelID ja cuida do agrupamento na taskbar).
     root = ctk.CTk() if IS_WIN else ctk.CTk(className="Sussurro")
@@ -5240,5 +5271,6 @@ if __name__ == "__main__":
         tk.Tk.configure(root, cursor="left_ptr")
         root.option_add("*Toplevel.cursor", "left_ptr")
     sussurro_widgets.paste_replaces_selection(root)
+    sussurro_widgets.scale_tk_fonts(root, UI_SCALE)
     App(root)
     root.mainloop()

@@ -60,3 +60,49 @@ def apply():
 
     ctk.CTkComboBox._open_dropdown_menu = _open_dropdown_menu
     _APPLIED = True
+
+
+def ui_scale(settings=None, hypr=None, env=None):
+    """Escala da interface no Linux/XWayland.
+
+    Com `xwayland:force_zero_scaling` (padrao do Omarchy) o Hyprland entrega o app X11
+    em pixels crus e o Tk acha que a tela e 96 dpi: num notebook em escala 1,5 tudo
+    saia com 2/3 do tamanho (texto miudo, botoes pequenos, a "resolucao errada").
+    Ordem: `SUSSURRO_SCALE` no ambiente, `ui_scale` nas configuracoes, a maior escala
+    dos monitores do Hyprland quando o force_zero_scaling esta ligado, senao 1.
+    """
+    import os
+    env = os.environ if env is None else env
+    for raw in (env.get("SUSSURRO_SCALE"), (settings or {}).get("ui_scale")):
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if 0.5 <= value <= 4:
+            return value
+    if hypr is None or not getattr(hypr, "available", False):
+        return 1.0
+    option = hypr._query("getoption xwayland:force_zero_scaling")
+    if not (isinstance(option, dict) and (option.get("int") or option.get("bool"))):
+        return 1.0  # o proprio Hyprland ja amplia a janela X11
+    monitors = hypr._query("monitors")
+    scales = [float(m.get("scale") or 1) for m in monitors or [] if isinstance(m, dict)]
+    focused = [float(m.get("scale") or 1) for m in monitors or []
+               if isinstance(m, dict) and m.get("focused")]
+    value = (focused or scales or [1.0])[0]
+    return value if 0.5 <= value <= 4 else 1.0
+
+
+def apply_ui_scale(value):
+    """Aplica a escala nos widgets e janelas do CustomTkinter (antes de criar a raiz)."""
+    if abs(value - 1.0) < 0.01:
+        return
+    ctk.set_widget_scaling(value)
+    ctk.set_window_scaling(value)
+
+
+def scale_tk_fonts(root, value):
+    """Fontes em pontos dos widgets Tk puros (transcricao da reuniao, menus, dialogos)
+    seguem a mesma escala; as do CTk ja vem em pixels escalados."""
+    if abs(value - 1.0) >= 0.01:
+        root.tk.call("tk", "scaling", float(root.tk.call("tk", "scaling")) * value)
