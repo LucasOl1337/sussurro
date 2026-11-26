@@ -10,12 +10,13 @@ import time
 import tkinter as tk
 from datetime import datetime, timedelta
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
 import sussurro_meeting as meeting
 import sussurro_meeting_audio as rec
+import sussurro_titles as titles
 from sussurro_cloud import is_cloud
 from sussurro_models import LOCAL_DEFAULT, MEETING_ENGINES, normalize_meeting_engine
 
@@ -120,6 +121,11 @@ class MeetingPanel(ctk.CTkFrame):
         self.side_note = ctk.CTkLabel(side, text='', text_color=MUTED, font=(self.host.FONT_UI, 10),
                                       anchor='w', justify='left', wraplength=SIDE_W - 24)
         self.side_note.pack(side='bottom', fill='x', padx=12, pady=(0, 8))
+        self.show_archived = False
+        self.archived_btn = ctk.CTkButton(side, text='Ver arquivadas', command=self._toggle_archived, height=26,
+                                          fg_color='transparent', hover_color=FIELD_HOVER, text_color=MUTED,
+                                          font=(self.host.FONT_UI, 11), anchor='w')
+        self.archived_btn.pack(side='bottom', fill='x', padx=8, pady=(0, 2))
         self.list_frame = ctk.CTkScrollableFrame(side, fg_color='transparent', corner_radius=0)
         self.list_frame.pack(fill='both', expand=True, padx=(2, 0), pady=(8, 4))
         self.rows = []  # (pasta, frame da linha)
@@ -259,6 +265,11 @@ class MeetingPanel(ctk.CTkFrame):
         self.play_btn = self._button(actions, 'Ouvir', self._toggle_play, width=70)
         self.play_btn.pack(side='left', padx=(8, 0))
         self._button(actions, 'Abrir pasta', self._open_folder, width=100).pack(side='left', padx=(8, 0))
+        self.title_btn = self._button(actions, 'Título automático', self._suggest_title, width=130)
+        self.title_btn.pack(side='left', padx=(8, 0))
+        self.archive_btn = self._button(actions, 'Arquivar', self._archive, width=90)
+        self.archive_btn.pack(side='left', padx=(8, 0))
+        self._button(actions, 'Apagar', self._delete, width=80).pack(side='left', padx=(8, 0))
 
         again = ctk.CTkFrame(view, fg_color='transparent')
         again.pack(fill='x', padx=16, pady=(8, 0))
@@ -482,6 +493,14 @@ class MeetingPanel(ctk.CTkFrame):
         lock = transcriber._model_lock if transcriber.shares_dictation_model(model) else None
         try:
             return self._transcribe_with(folder, manifest, model, config, lock)
+        except meeting.Cancelled:
+            raise
+        except Exception as error:
+            # sem isso a reuniao aparecia na lista como "Nenhuma fala reconhecida"
+            manifest['error'] = f'{type(error).__name__}: {error}'
+            manifest['engine'] = self.job_engine
+            rec.write_manifest(folder, manifest)
+            raise
         finally:
             if cloud:
                 model.close()
@@ -506,6 +525,7 @@ class MeetingPanel(ctk.CTkFrame):
                                                     hotwords=transcriber.library.hotwords)
         for line in transcript.lines:
             line.text, _ = transcriber.library.apply(line.text)  # Biblioteca tambem vale aqui
+        manifest.pop('error', None)
         manifest.update(duration_secs=transcript.duration_secs, language=language,
                         detected_language=transcript.language, engine=self.job_engine,
                         model=config.label if config else None,
@@ -626,7 +646,10 @@ class MeetingPanel(ctk.CTkFrame):
         text.configure(state='normal')
         text.delete('1.0', 'end')
         self.line_at = []
-        if not m['lines']:
+        if not m['lines'] and m.get('error'):
+            text.insert('end', f'A transcrição falhou: {m["error"]}\n\nO áudio está salvo. '
+                               'Use "Refazer com" para tentar de novo.')
+        elif not m['lines']:
             text.insert('end', 'Nenhuma fala reconhecida.')
         for line in m['lines']:
             row = int(text.index('end-1c').split('.')[0])
@@ -711,15 +734,20 @@ class MeetingPanel(ctk.CTkFrame):
     def _refresh_list(self):
         """Redesenha a coluna: todas as reunioes, a aberta em destaque."""
         try:
-            meetings = rec.list_meetings()
+            meetings = rec.list_meetings(archived=self.show_archived)
         except OSError:
             meetings = []
         for _folder, row in self.rows:
             row.destroy()
         self.rows = []
         busy = bool(self._busy_note())
-        self.side_caption.configure(text=f'REUNIÕES · {len(meetings)}' if meetings else 'REUNIÕES')
-        self.side_note.configure(text=self._busy_note() or ('' if meetings else 'Nenhuma reunião salva ainda.'))
+        caption = 'ARQUIVADAS' if self.show_archived else 'REUNIÕES'
+        self.side_caption.configure(text=f'{caption} · {len(meetings)}' if meetings else caption)
+        empty = 'Nenhuma reunião arquivada.' if self.show_archived else 'Nenhuma reunião salva ainda.'
+        self.side_note.configure(text=self._busy_note() or ('' if meetings else empty))
+        self.archived_btn.configure(text='← Voltar às reuniões' if self.show_archived else 'Ver arquivadas')
+        if self.manifest is not None:
+            self.archive_btn.configure(text='Desarquivar' if self._is_archived(self.folder) else 'Arquivar')
         self.new_btn.configure(state='disabled' if busy else 'normal')
         for folder, manifest in meetings:
             self.rows.append((folder, self._list_row(folder, manifest, busy)))
@@ -748,7 +776,104 @@ class MeetingPanel(ctk.CTkFrame):
                 widget.configure(cursor='hand2')
         for widget in widgets:
             widget.bind('<Button-1>', lambda _e, f=folder: self._open_from_list(f))
+            widget.bind('<Button-3>', lambda e, f=folder: self._row_menu(e, f))
         return row
+
+    def _row_menu(self, event, folder):
+        if self._busy_note():
+            return
+        menu = tk.Menu(self, tearoff=0, bg='#ffffff', fg=INK, activebackground=FIELD_HOVER,
+                       activeforeground=INK, relief='flat', bd=1, font=(self.host.FONT_UI, 11))
+        menu.add_command(label='Abrir', command=lambda: self._open_from_list(folder))
+        menu.add_command(label='Desarquivar' if self.show_archived else 'Arquivar',
+                         command=lambda: self._archive(folder))
+        menu.add_separator()
+        menu.add_command(label='Apagar…', command=lambda: self._delete(folder))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    # -- arquivar, apagar e titulo -------------------------------------------
+    def _is_archived(self, folder):
+        return folder is not None and Path(folder).parent.name == rec.ARCHIVE
+
+    def _toggle_archived(self):
+        self.show_archived = not self.show_archived
+        self._refresh_list()
+
+    def _forget_if_open(self, folder):
+        if self.folder is not None and Path(folder) == self.folder:
+            self.player.stop()
+            self.folder = self.manifest = None
+            self._show(self.ready_view)
+            self._set_ready_text()
+
+    def _archive(self, folder=None):
+        folder = Path(folder or self.folder) if (folder or self.folder) else None
+        if folder is None or self._busy_note():
+            return
+        was_open = self.folder is not None and folder == self.folder
+        try:
+            if self._is_archived(folder):
+                target, note = rec.unarchive_meeting(folder), 'Reunião de volta na lista.'
+            else:
+                target, note = rec.archive_meeting(folder), 'Arquivada. Está em "Ver arquivadas".'
+        except OSError as error:
+            self.side_note.configure(text=f'Não deu pra arquivar: {error}')
+            return
+        if was_open:
+            self.player.stop()
+            self.folder = target
+        self._refresh_list()
+        self.side_note.configure(text=note)
+
+    def _delete(self, folder=None):
+        folder = Path(folder or self.folder) if (folder or self.folder) else None
+        if folder is None or self._busy_note():
+            return
+        try:
+            title = rec.read_manifest(folder).get('title') or folder.name
+        except (OSError, ValueError):
+            title = folder.name
+        if not messagebox.askyesno('Apagar reunião', f'Apagar "{title}"?\n\nO áudio e a transcrição vão '
+                                   'para a lixeira.', parent=self, icon='warning'):
+            return
+        self._forget_if_open(folder)
+        try:
+            trashed = rec.delete_meeting(folder)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.side_note.configure(text=f'Não deu pra apagar: {error}')
+            return
+        self._refresh_list()
+        self.side_note.configure(text='Apagada (está na lixeira).' if trashed else 'Apagada.')
+
+    def _suggest_title(self, quiet=False):
+        if self.manifest is None:
+            return
+        folder, lines, names = self.folder, list(self.manifest.get('lines') or []), dict(self.manifest.get('names') or {})
+        if not lines:
+            if not quiet:
+                self.side_note.configure(text='Sem fala transcrita para dar título.')
+            return
+        self.title_btn.configure(state='disabled', text='Pensando...')
+
+        def work():
+            self.events.put(('title', (folder, titles.suggest(lines, names), quiet)))
+        threading.Thread(target=work, name='sussurro-titulo', daemon=True).start()
+
+    def _apply_suggested(self, folder, title, quiet):
+        self.title_btn.configure(state='normal', text='Título automático')
+        if not title:
+            if not quiet:
+                self.side_note.configure(text='Não consegui sugerir um título agora.')
+            return
+        if self.folder is None or Path(folder) != self.folder or self.manifest is None:
+            return  # a pessoa ja abriu outra reuniao: nao mexe por tras
+        if quiet and not titles.is_default_title(self.manifest.get('title')):
+            return  # renomeou na mao enquanto o modelo pensava
+        self.done_title.set(title)
+        self._rename()
 
     @staticmethod
     def _when(manifest):
@@ -844,9 +969,14 @@ class MeetingPanel(ctk.CTkFrame):
         elif kind == 'done':
             self.abort = None
             self.open_meeting(value)
+            if titles.is_default_title(self.manifest.get('title')) and self.manifest.get('lines'):
+                self._suggest_title(quiet=True)
+        elif kind == 'title':
+            self._apply_suggested(*value)
         elif kind in ('cancelled', 'error'):
             self.abort = None
             self._show(self.ready_view)
+            self._refresh_list()
             self._offer_recovery()
             self._set_ready_text('Transcrição cancelada; o áudio ficou na pasta da reunião.' if kind == 'cancelled'
                                  else f'ERRO na reunião: {value}. O áudio ficou salvo.')

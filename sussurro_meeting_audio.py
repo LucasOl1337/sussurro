@@ -182,10 +182,60 @@ def rename_meeting(folder, title):
     return folder
 
 
-def list_meetings():
+ARCHIVE = "Arquivadas"  # subpasta de meetings_root(): fora da lista, mas no disco
+
+
+def archive_root():
+    return meetings_root() / ARCHIVE
+
+
+def _free_target(target):
+    base, n = target, 2
+    while target.exists():
+        target = base.with_name(f"{base.name} ({n})")
+        n += 1
+    return target
+
+
+def archive_meeting(folder):
+    """Tira a reuniao da lista guardando tudo em Reuniões/Arquivadas. Volta a pasta nova."""
+    folder = Path(folder)
+    root = archive_root()
+    root.mkdir(parents=True, exist_ok=True)
+    target = _free_target(root / folder.name)
+    shutil.move(str(folder), str(target))
+    return target
+
+
+def unarchive_meeting(folder):
+    folder = Path(folder)
+    target = _free_target(meetings_root() / folder.name)
+    shutil.move(str(folder), str(target))
+    return target
+
+
+def delete_meeting(folder):
+    """Manda a pasta pra lixeira (gio trash); sem lixeira disponivel, apaga de vez.
+    Volta True se foi pra lixeira (da pra recuperar)."""
+    folder = Path(folder)
+    if not (folder / MANIFEST).is_file():
+        raise ValueError(f"não é uma pasta de reunião: {folder}")
+    gio = shutil.which("gio")
+    if gio:
+        result = subprocess.run([gio, "trash", str(folder)], capture_output=True, text=True, timeout=30)
+        if result.returncode == 0 and not folder.exists():
+            return True
+    shutil.rmtree(folder)
+    return False
+
+
+def list_meetings(archived=False):
     """Pastas com manifesto, mais recentes primeiro: (pasta, manifesto)."""
     found = []
-    for folder in meetings_root().iterdir():
+    root = archive_root() if archived else meetings_root()
+    if not root.is_dir():
+        return found
+    for folder in root.iterdir():
         manifest = folder / MANIFEST
         if manifest.is_file():
             try:
