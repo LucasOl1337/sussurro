@@ -26,6 +26,12 @@ Valide com `hyprctl reload && hyprctl configerrors`.
 
 A barra pergunta ao Hyprland (socket `.socket.sock`) onde o cursor esta e qual a area util do monitor, porque o Tk em XWayland enxerga uma tela unica com todos os monitores e o ponteiro dele congela fora de janelas X. Coordenadas coincidem com as do X com `xwayland:force_zero_scaling` (padrao do Omarchy) e monitores em escala 1.
 
+## Atalho do ditado: trocado pelo app
+
+No Wayland o app não ouve o mouse global: o ditado é um bind do Hyprland que roda `sussurro toggle`. Em **Configurações**, os botões **Alterar** do *Atalho do mouse* e do *Atalho do teclado* capturam o botão (meio ou laterais) ou a combinação (com Super, Ctrl ou Alt, ou uma tecla F) e reescrevem só o bloco `-- >>> Sussurro` de `~/.config/hypr/bindings.lua`. *Ação do atalho* em **segurar** troca o bind por `o.bind_hold` (`start` no aperto, `stop` na soltura).
+
+Antes de gravar, o app confere o Lua (`luac -p`) e se a combinação já é de outro bind. Depois roda `hyprctl reload`; se aparecer erro novo em `hyprctl configerrors`, volta o arquivo anterior (cópia em `bindings.lua.bak.sussurro`). Linhas soltas antigas com `"Sussurro toggle"` viram o bloco na primeira troca.
+
 ## Atalho para cancelar o ditado
 
 `sussurro cancel` descarta o ditado sem precisar clicar no X da barra. Também vale enquanto o ditado termina de processar. Sem ditado, responde `ok` e não altera nada. Não cancela reuniões ou transcrições de arquivo e não apaga texto já colado no modo simultâneo. `toggle` confirma a gravação, não cancela.

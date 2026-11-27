@@ -10,6 +10,7 @@ Windows e Linux (X11/Pulse ou PipeWire). CPU ou GPU NVIDIA opcional.
 import sys
 from sussurro_ipc import IPC_SOCK, cli as _cli, ipc_send, already_running
 from sussurro_hypr import Hypr
+import sussurro_hyprbind as hyprbind
 import sussurro_devices as devmod
 
 # O atalho sai ANTES de carregar interface, audio e bibliotecas CUDA.
@@ -4225,10 +4226,29 @@ class App:
             widget.grid(row=r, column=1, sticky="e", padx=(0, 20), pady=18)
             return widget
 
-        self.hotkey_var = tk.StringVar(value=BUTTON_LABELS[self.settings["mouse_button"]])
-        r, _ = row("Atalho do mouse", var=self.hotkey_var)
-        self.set_hotkey_btn = place(self._secondary(card, "Alterar", self.capture_hotkey,
-                                                    width=164), r)
+        # Wayland/Omarchy: o atalho e o bind do Hyprland em bindings.lua; o app le e reescreve.
+        self._hypr_binds = (self.hotkey._listener is None and _is_wayland()
+                            and hyprbind.BINDINGS.exists())
+        self._capture_kind = None
+        self._capture_timer = None
+        if self._hypr_binds:
+            binds = hyprbind.read_binds()
+            if binds is not None:
+                self.settings["trigger_mode"] = "segurar" if binds.hold else "alternar"
+                self.hotkey.trigger_mode = self.settings["trigger_mode"]
+            self.hotkey_var = tk.StringVar(value=hyprbind.mouse_label(binds and binds.mouse))
+            r, _ = row("Atalho do mouse", var=self.hotkey_var)
+            self.set_hotkey_btn = place(self._secondary(
+                card, "Alterar", lambda: self.capture_hotkey("mouse"), width=164), r)
+            self.keys_var = tk.StringVar(value=hyprbind.keys_label(binds and binds.keys))
+            r, _ = row("Atalho do teclado", var=self.keys_var)
+            self.set_keys_btn = place(self._secondary(
+                card, "Alterar", lambda: self.capture_hotkey("keys"), width=164), r)
+        else:
+            self.hotkey_var = tk.StringVar(value=BUTTON_LABELS[self.settings["mouse_button"]])
+            r, _ = row("Atalho do mouse", var=self.hotkey_var)
+            self.set_hotkey_btn = place(self._secondary(card, "Alterar", self.capture_hotkey,
+                                                        width=164), r)
         r, _ = row("Ação do atalho",
                    "Alternar: um clique liga, outro desliga. Segurar: grava enquanto o botão "
                    "estiver apertado.")
@@ -4909,8 +4929,17 @@ class App:
         self._save()
 
     def _on_trigger(self, _e):
-        self.settings["trigger_mode"] = self.trigger.get()
-        self.hotkey.trigger_mode = self.trigger.get()
+        mode = self.trigger.get()
+        if getattr(self, "_hypr_binds", False):
+            try:
+                hyprbind.apply(hyprbind.with_hold(hyprbind.read_binds(), mode == "segurar"))
+            except hyprbind.BindError as e:
+                self.trigger.set(self.settings["trigger_mode"])
+                self.status.configure(text=str(e))
+                return
+            self.status.configure(text="Atalho em modo " + mode + ".")
+        self.settings["trigger_mode"] = mode
+        self.hotkey.trigger_mode = mode
         self._save()
 
     def _on_mic(self, _e):
@@ -4953,16 +4982,117 @@ class App:
         if self.meeting_pill is not None:
             self.meeting_pill.reveal()
 
-    def capture_hotkey(self):
+    def capture_hotkey(self, kind="mouse"):
         if self.hotkey._listener is None:
-            # Wayland/Omarchy: nao ha ouvinte global de mouse (MouseHotkey sai cedo) e o
-            # atalho e o bind do Hyprland. Antes o botao ficava esperando um clique que
-            # nunca chegava.
-            self.status.configure(text="No Omarchy o atalho é do Hyprland: troque o botão em "
-                                       "~/.config/hypr/bindings.lua (bind \"Sussurro toggle\").")
+            if getattr(self, "_hypr_binds", False):
+                self._start_hypr_capture(kind)
+                return
+            # Wayland sem bindings.lua do Omarchy: nao ha ouvinte global nem arquivo a
+            # reescrever. Antes o botao ficava esperando um clique que nunca chegava.
+            self.status.configure(text="Sem ouvinte de mouse aqui: o atalho é um bind do "
+                                       "compositor rodando `sussurro toggle`.")
             return
         self.hotkey.capturing = True
         self.status.configure(text="Clique o botao do mouse desejado (meio ou laterais)...")
+
+    # -- troca do atalho no Hyprland (Omarchy) ---------------------------------
+    # O Tk so ve o clique/tecla com a janela em foco, que e o caso logo depois de
+    # apertar "Alterar". O botao/tecla que ja e o atalho nunca chega aqui: o Hyprland
+    # o consome e manda toggle pelo socket, tratado em _capture_hit_current.
+    CAPTURE_TIMEOUT_MS = 15000
+
+    def _start_hypr_capture(self, kind):
+        self._end_capture()
+        self._capture_kind = kind
+        if kind == "mouse":
+            self.root.bind_all("<ButtonPress>", self._on_capture_button, add=True)
+            msg = ("Aperte o botão do mouse que vai ligar o ditado (meio ou uma lateral). "
+                   "Esc cancela.")
+            btn = self.set_hotkey_btn
+        else:
+            msg = "Aperte a combinação de teclas, por exemplo Super + Alt + X. Esc cancela."
+            btn = self.set_keys_btn
+        self.root.bind_all("<KeyPress>", self._on_capture_key, add=True)
+        btn.configure(text="Aperte…")
+        self.root.focus_set()
+        self._capture_timer = self.root.after(
+            self.CAPTURE_TIMEOUT_MS, lambda: self._end_capture("Troca de atalho cancelada."))
+        self.status.configure(text=msg)
+
+    def _end_capture(self, msg=None):
+        if self._capture_kind is None:
+            return
+        self._capture_kind = None
+        self.root.unbind_all("<ButtonPress>")
+        self.root.unbind_all("<KeyPress>")
+        if self._capture_timer is not None:
+            self.root.after_cancel(self._capture_timer)
+            self._capture_timer = None
+        self.set_hotkey_btn.configure(text="Alterar")
+        self.set_keys_btn.configure(text="Alterar")
+        if msg:
+            self.status.configure(text=msg)
+
+    def _capture_hit_current(self):
+        """Toggle chegou pelo socket durante a captura: apertou o atalho que ja vale."""
+        if self._capture_kind == "mouse":
+            self._end_capture("Esse botão já é o atalho do mouse.")
+        else:
+            self._end_capture("Essa combinação já é o atalho do teclado.")
+
+    def _on_capture_button(self, event):
+        if self._capture_kind != "mouse":
+            return None
+        key = hyprbind.mouse_key_from_x(int(event.num))
+        if key is None:
+            self.status.configure(text="Esquerdo e direito não servem de atalho: use o botão "
+                                       "do meio ou uma lateral. Esc cancela.")
+            return "break"
+        self._commit_capture(key)
+        return "break"
+
+    def _on_capture_key(self, event):
+        if self._capture_kind is None:
+            return None
+        if self._capture_kind == "mouse":
+            if event.keysym == "Escape":
+                self._end_capture("Troca de atalho cancelada.")
+            return "break"
+        keys, why = hyprbind.keys_from_tk(event.keysym, int(event.state))
+        if why == "cancelado":
+            self._end_capture("Troca de atalho cancelada.")
+        elif why:
+            self.status.configure(text=why + " Esc cancela.")
+        elif keys:
+            self._commit_capture(keys)
+        return "break"
+
+    def _commit_capture(self, key):
+        kind = self._capture_kind
+        other = hyprbind.conflict(key)
+        label = hyprbind.mouse_label(key) if kind == "mouse" else hyprbind.keys_label(key)
+        if other:
+            self.status.configure(text=f"{label} já abre “{other}”. Escolha outro. Esc cancela.")
+            return
+        current = hyprbind.read_binds()
+        if current is None:
+            current = hyprbind.with_hold(None, self.settings["trigger_mode"] == "segurar")
+        new = (hyprbind.with_mouse(current, key) if kind == "mouse"
+               else hyprbind.with_keys(current, key))
+        try:
+            hyprbind.apply(new)
+        except hyprbind.BindError as e:
+            self._end_capture(str(e))
+            return
+        if kind == "mouse":
+            self.hotkey_var.set(label)
+            if key in hyprbind.MOUSE_TO_SETTINGS:
+                self.settings["mouse_button"] = hyprbind.MOUSE_TO_SETTINGS[key]
+                self._save()
+            self._end_capture(f"Atalho do mouse: {label}.")
+        else:
+            self.keys_var.set(label)
+            self._end_capture(f"Atalho do teclado: {label}.")
 
     # -- gravacao -----------------------------------------------------------
     def _device_index(self):
@@ -5188,6 +5318,8 @@ class App:
                     self.status.configure(text=f"ERRO: {payload}")
                     self.bar.flash("error", f"ERRO: {payload}", 2000)
                     self._sound("error")
+                elif event in ("toggle", "start", "stop") and getattr(self, "_capture_kind", None):
+                    self._capture_hit_current()  # trocando o atalho: nao grava
                 elif event == "start":
                     if not self._start(inject=True, auto_enter=_wants_enter(payload)):
                         self.hotkey.active = False  # falhou: nao deixa o estado do atalho preso
