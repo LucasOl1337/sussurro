@@ -115,10 +115,19 @@ def _copy(p):
     p.line((7, 4), (15, 4))
 
 
+def _polish(p):
+    # estrela de 4 pontas (polimento com IA)
+    p.line((12, 3.5), (12, 20.5))
+    p.line((3.5, 12), (20.5, 12))
+    p.line((7.5, 7.5), (16.5, 16.5))
+    p.line((16.5, 7.5), (7.5, 16.5))
+    p.dot(18.5, 5.5, 1.3)
+
+
 ICONS = {
     "historico": _mic, "aovivo": _wave, "reuniao": _record, "biblioteca": _book,
     "estatisticas": _chart, "comparar": _split, "omarchy": _headset, "config": _sliders,
-    "busca": _search, "play": _play, "copy": _copy,
+    "busca": _search, "play": _play, "copy": _copy, "polish": _polish,
 }
 
 
