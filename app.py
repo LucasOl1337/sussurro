@@ -94,8 +94,11 @@ from sussurro_models import (LOCAL_DEFAULT, MEETING_LOCAL, MODEL_LABELS, DEFAULT
                              fallback_config, normalize_meeting_engine, normalize_model_settings,
                              resolve_model_config, model_path)
 from sussurro_cloud import ELEVENLABS, PROVIDER_NAMES, XAI, CloudError, CloudModel, is_cloud, require_credentials
+from sussurro_polish import (DEFAULT_TONE as POLISH_DEFAULT_TONE, TONE_LABELS as POLISH_TONE_LABELS,
+                             TONE_VALUES as POLISH_TONE_VALUES, polish_text, sanitize_tone as sanitize_polish_tone)
 from sussurro_usage import fmt_credits, fmt_minutes, fmt_usd, shared_ledger, spend_line
 import sussurro_sounds
+import sussurro_vitrine
 from sussurro_meeting import drop_hallucinations
 from faster_whisper.vad import VadOptions, get_speech_timestamps
 from pynput import keyboard, mouse
@@ -255,6 +258,8 @@ DEFAULT_SETTINGS = {
     "dot_pos": [0.5, 0.94],     # posicao da bolinha, fracao da area util do monitor
     "meeting_pos": {"monitor": None, "rel": [0.5, 1.0]},  # indicador de reuniao
     "feedback_sounds": False,
+    "ai_polish_enabled": False,  # opt-in: ZERO rede sem o usuario ligar
+    "ai_polish_tone": POLISH_DEFAULT_TONE,  # clean | concise | formal | casual
     "meeting_engine": LOCAL_DEFAULT,  # qualquer modelo do seletor (aba REUNIAO)
     "devices": dict(devmod.DEFAULTS),  # gestos de dispositivos (aba OMARCHY, so Linux)
 }
@@ -276,6 +281,8 @@ def load_settings() -> dict:
     settings.update(normalize_model_settings(settings))
     settings["meeting_engine"] = normalize_meeting_engine(settings.get("meeting_engine"))
     settings["devices"] = {**devmod.DEFAULTS, **(settings.get("devices") or {})}
+    settings["ai_polish_enabled"] = bool(settings.get("ai_polish_enabled", False))
+    settings["ai_polish_tone"] = sanitize_polish_tone(settings.get("ai_polish_tone"))
     return settings
 
 
@@ -1021,6 +1028,8 @@ class Transcriber:
         self.language = "pt"
         self.transcribe_mode = "simultaneo"
         self.inject_method = "colar"
+        self.ai_polish_enabled = False
+        self.ai_polish_tone = POLISH_DEFAULT_TONE
         self.recording = threading.Event()
         self.history_queue: queue.Queue = queue.Queue()
         self._audio_queue: queue.Queue = queue.Queue()
@@ -1674,6 +1683,18 @@ class Transcriber:
                 engine = self.last_engine
                 text = format_transcript(segments)
                 text, fixes = self.library.apply(text)  # troca da Biblioteca antes de sair daqui
+                if self.ai_polish_enabled and text:
+                    polished = polish_text(
+                        text,
+                        lang=lang or "pt",
+                        tone=self.ai_polish_tone,
+                    )
+                    if sid != self._session_id:
+                        continue  # cancelado enquanto polia
+                    if polished.polished_text:
+                        text = polished.polished_text
+                    if polished.source == "fallback" and polished.error:
+                        self.status_queue.put(polished.changes_summary)
                 if sid != self._session_id:
                     continue  # cancelado enquanto este trecho transcrevia
                 dt = time.perf_counter() - t0
@@ -3486,7 +3507,7 @@ class HistoryList(ctk.CTkFrame):
     COPIED_MS = 1400      # quanto tempo a linha fica marcada como copiada
 
     def __init__(self, master, font_mono, font_ui, day_label, on_play, on_copy, on_retry,
-                 font_semi=None):
+                 font_semi=None, on_polish=None):
         super().__init__(master, fg_color="transparent", width=1, height=1)
         self.font_mono = font_mono
         self.font_ui = font_ui
@@ -3495,6 +3516,7 @@ class HistoryList(ctk.CTkFrame):
         self.on_play = on_play
         self.on_copy = on_copy
         self.on_retry = on_retry
+        self.on_polish = on_polish
         self._entries = []
         self._width = 0
         self._hits = []
@@ -3621,8 +3643,11 @@ class HistoryList(ctk.CTkFrame):
             px0, py0, px1, py1 = h["play"]
             cx0, cy0, cx1, cy1 = h["copy"]
             rx0, ry0, rx1, ry1 = h["retry"]
+            lx0, ly0, lx1, ly1 = h.get("polish", (-1, -1, -1, -1))
             if px0 <= x <= px1 and py0 <= y <= py1:
                 return h, "play"
+            if lx0 <= x <= lx1 and ly0 <= y <= ly1:
+                return h, "polish"
             if cx0 <= x <= cx1 and cy0 <= y <= cy1:
                 return h, "copy"
             if rx0 <= x <= rx1 and ry0 <= y <= ry1:
@@ -3656,7 +3681,7 @@ class HistoryList(ctk.CTkFrame):
         x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
         h, zone = self._hit(x, y)
         failed = h is not None and self._entries[h["i"]].get("failed")
-        clickable = zone in ("play", "copy", "text", "retry") or (failed and zone == "row")
+        clickable = zone in ("play", "polish", "copy", "text", "retry") or (failed and zone == "row")
         self.canvas.configure(cursor="hand2" if clickable else "")
         self._set_hover(None if h is None else h["i"])
 
@@ -3672,6 +3697,8 @@ class HistoryList(ctk.CTkFrame):
         entry = self._entries[h["i"]]
         if zone == "play":
             self.on_play(str(HISTORY_DIR / entry["wav"]))
+        elif zone == "polish" and entry.get("text") and getattr(self, "on_polish", None):
+            self.on_polish(entry)
         elif zone == "retry" or (entry.get("failed") and zone in ("text", "row")):
             self.on_retry(entry)
         elif zone in ("copy", "text") and entry.get("text"):
@@ -3747,6 +3774,8 @@ class HistoryList(ctk.CTkFrame):
         self.canvas.itemconfigure(bg, fill=COPIED_BG)
         if "play" in icons:
             self.canvas.itemconfigure(icons["play"], state="hidden")  # o aviso ocupa o lugar dele
+        if "polish" in icons:
+            self.canvas.itemconfigure(icons["polish"], state="hidden")
         if "copy" in icons:
             self.canvas.itemconfigure(icons["copy"], state="hidden")
             box = next(h["copy"] for h in self._hits if h["i"] == i)
@@ -3782,7 +3811,8 @@ class HistoryList(ctk.CTkFrame):
         radius = s(16)
         pady = s(16)
         btn, gap = s(30), s(2)
-        btns_w = btn * 2 + gap + s(28)  # tocar e copiar; Refazer usa o mesmo lugar
+        has_polish = self.on_polish is not None
+        btns_w = btn * (3 if has_polish else 2) + gap * (2 if has_polish else 1) + s(28)  # tocar, polir e copiar
         font_day = (self.font_semi, -s(13))
         font_time = (self.font_ui, -s(13))
         font_text = (self.font_ui, -s(15))
@@ -3821,11 +3851,14 @@ class HistoryList(ctk.CTkFrame):
                 y += 1
             failed = bool(entry.get("failed"))
             retrying = bool(entry.get("retrying"))
+            polishing = bool(entry.get("polishing"))
             audio_removed = bool(entry.get("audio_removed"))
             shown_text = ("A transcrição falhou. Clique em Refazer para tentar novamente."
                           if failed else entry["text"])
             if retrying:
                 shown_text = "Refazendo transcrição..." + ("\n\n" + entry["text"] if entry.get("text") else "")
+            elif polishing:
+                shown_text = "Polindo com IA grátis..." + ("\n\n" + entry["text"] if entry.get("text") else "")
             elif audio_removed:
                 shown_text += "\nÁudio removido. Texto mantido."
             tid = self.canvas.create_text(
@@ -3841,7 +3874,13 @@ class HistoryList(ctk.CTkFrame):
                                     anchor="w", font=font_time)
             copy_x1 = x1 - s(14)
             copy_x0 = copy_x1 - btn
-            play_x1 = copy_x0 - gap
+            if has_polish:
+                polish_x1 = copy_x0 - gap
+                polish_x0 = polish_x1 - btn
+                play_x1 = polish_x0 - gap
+            else:
+                polish_x0 = polish_x1 = -1
+                play_x1 = copy_x0 - gap
             play_x0 = play_x1 - btn
             nada = (-1, -1, -1, -1)
             if failed or retrying:  # sem texto pra copiar: o lugar das acoes vira Refazer
@@ -3850,7 +3889,7 @@ class HistoryList(ctk.CTkFrame):
                     fill=ACCENT_TEXT if failed else INK_2, font=(self.font_semi, -s(13)),
                     anchor="center")
                 icons_row = (("retry", retry_id),)
-                boxes = {"play": nada, "copy": nada, "retry": (play_x0, y, copy_x1, y + row_h)}
+                boxes = {"play": nada, "polish": nada, "copy": nada, "retry": (play_x0, y, copy_x1, y + row_h)}
             else:
                 if audio_removed:  # nada pra tocar: um ponto no lugar do botao
                     play_id = self.canvas.create_text(
@@ -3861,8 +3900,15 @@ class HistoryList(ctk.CTkFrame):
                                                        image=self._row_icon("play"), state="hidden")
                 copy_id = self.canvas.create_image((copy_x0 + copy_x1) / 2, mid,
                                                    image=self._row_icon("copy"), state="hidden")
-                icons_row = (("play", play_id), ("copy", copy_id))
-                boxes = {"play": (play_x0, y, play_x1, y + row_h),
+                if has_polish and entry.get("text") and not polishing:
+                    polish_id = self.canvas.create_image((polish_x0 + polish_x1) / 2, mid,
+                                                         image=self._row_icon("polish"), state="hidden")
+                    icons_row = (("play", play_id), ("polish", polish_id), ("copy", copy_id))
+                    polish_box = (polish_x0, y, polish_x1, y + row_h)
+                else:
+                    icons_row = (("play", play_id), ("copy", copy_id))
+                    polish_box = nada
+                boxes = {"play": (play_x0, y, play_x1, y + row_h), "polish": polish_box,
                          "copy": (copy_x0, y, copy_x1, y + row_h), "retry": nada}
             self._hits.append({"i": i, "y0": y, "y1": y + row_h,
                                "text": (text_x, y, play_x0 - s(4), y + row_h), **boxes})
@@ -3936,6 +3982,8 @@ class App:
         self.transcriber.language = self.settings["language"]
         self.transcriber.transcribe_mode = self.settings["transcribe_mode"]
         self.transcriber.inject_method = self.settings["inject_method"]
+        self.transcriber.ai_polish_enabled = bool(self.settings.get("ai_polish_enabled", False))
+        self.transcriber.ai_polish_tone = sanitize_polish_tone(self.settings.get("ai_polish_tone"))
         self.hotkey = MouseHotkey(
             self.hotkey_queue, self.settings["mouse_button"], self.settings["trigger_mode"]
         )
@@ -4009,7 +4057,13 @@ class App:
         for name, label in tabs:
             nav(side, name, label)
 
-        nav(side, "config", "Configurações", side="bottom", ipady=0).pack_configure(pady=(2, 14))
+        self.vitrine_btn = ctk.CTkButton(
+            side, text="Mais projetos gratuitos · Sobre", anchor="w", height=28,
+            corner_radius=6, fg_color="transparent", hover_color=SURFACE_3,
+            text_color=INK_3, font=self._font(12, "medium"),
+            command=self._open_vitrine)
+        self.vitrine_btn.pack(side="bottom", fill="x", padx=(13, 11), pady=(0, 12))
+        nav(side, "config", "Configurações", side="bottom", ipady=0).pack_configure(pady=(2, 4))
         tk.Frame(side, bg=BORDER_STRONG, height=1, bd=0, highlightthickness=0).pack(
             side="bottom", fill="x", padx=(13, 11), pady=(10, 6))
         # cartao "em uso agora": o que transcreve o proximo trecho (inclusive quando a
@@ -4070,10 +4124,14 @@ class App:
         self.hist_frame = HistoryList(
             self.home, font_mono=self.FONT_MONO, font_ui=self.FONT_UI, font_semi=self.FONT_SEMI,
             day_label=self._day_label, on_play=self._play, on_copy=self._copy_entry,
-            on_retry=self._retry_entry)
+            on_retry=self._retry_entry, on_polish=self._polish_entry)
         self.hist_frame.grid(row=0, column=0, sticky="nsew")
-        self._secondary(self.hist_frame, "Liberar espaço", self._prune_history_audio).grid(
-            row=1, column=0, columnspan=2, sticky="e", pady=(8, 0))
+        hist_actions = ctk.CTkFrame(self.hist_frame, fg_color="transparent")
+        hist_actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.polish_latest_btn = self._secondary(
+            hist_actions, "Polir com IA grátis", self._polish_latest)
+        self.polish_latest_btn.pack(side="left")
+        self._secondary(hist_actions, "Liberar espaço", self._prune_history_audio).pack(side="right")
         self._build_home_stats(self.home).grid(row=0, column=1, sticky="n", padx=(24, 0))
 
         self.text = ctk.CTkTextbox(self.content, fg_color=WHITE, text_color=INK,
@@ -4292,6 +4350,21 @@ class App:
                             width=44, switch_width=40, switch_height=22,
                             fg_color=BORDER_STRONG, progress_color=INK,
                             button_color=WHITE, button_hover_color=WHITE), r)
+        self.ai_polish_var = tk.BooleanVar(value=bool(self.settings.get("ai_polish_enabled", False)))
+        r, _ = row("Polir texto ditado (IA grátis)",
+                   "Opcional: melhora pontuação e fluidez usando a IA grátis em ia.symbiose.si "
+                   "(sem chave de API). Desligado por padrão para manter o ditado 100% offline. "
+                   "Se faltar cota ou rede, aplica limpeza local sem perder o texto.")
+        place(ctk.CTkSwitch(card, text="", variable=self.ai_polish_var, command=self._on_ai_polish,
+                            width=44, switch_width=40, switch_height=22,
+                            fg_color=BORDER_STRONG, progress_color=INK,
+                            button_color=WHITE, button_hover_color=WHITE), r)
+        current_tone = sanitize_polish_tone(self.settings.get("ai_polish_tone"))
+        r, _ = row("Tom do polimento",
+                   "Estilo aplicado ao polir ditados automaticamente ou pelo botão no histórico.")
+        self.ai_polish_tone = place(self._combo(
+            card, list(POLISH_TONE_LABELS.values()), POLISH_TONE_LABELS[current_tone],
+            self._on_ai_polish_tone, width=220), r)
         ctk.CTkLabel(page, text="A barra de gravação pode ser arrastada pelo meio para outro "
                                 "lugar. Reunião transcreve sempre no PC.",
                      text_color=INK_3, anchor="w", justify="left", wraplength=640,
@@ -4436,6 +4509,73 @@ class App:
         self.record_btn.configure(state="disabled")
         self._set_model_picker("disabled")
         self._render_history()
+
+    def _open_vitrine(self):
+        colors = {
+            "BG": BG, "SURFACE": SURFACE, "SURFACE_2": SURFACE_2,
+            "SURFACE_3": SURFACE_3, "SURFACE_4": SURFACE_4,
+            "BORDER": BORDER, "BORDER_STRONG": BORDER_STRONG,
+            "INK": INK, "INK_2": INK_2, "INK_3": INK_3,
+            "ACCENT": ACCENT, "ACCENT_HOVER": ACCENT_HOVER, "GRAPHITE": GRAPHITE,
+        }
+        sussurro_vitrine.open_vitrine_dialog(
+            self.root, font_fn=self._font, colors=colors)
+
+    def _polish_latest(self):
+        entry = next((e for e in self.entries if not e.get("failed") and (e.get("text") or "").strip()), None)
+        if entry is None:
+            self.status.configure(text="Nenhum ditado com texto para polir ainda.")
+            return
+        self._polish_entry(entry)
+
+    def _polish_entry(self, entry: dict):
+        entry = next((e for e in self.entries if e.get("wav") == entry.get("wav")), entry)
+        text = (entry.get("text") or "").strip()
+        if not text:
+            self.status.configure(text="Este ditado não tem texto para polir.")
+            return
+        if entry.get("polishing") or entry.get("retrying"):
+            return
+        entry["polishing"] = True
+        tone = sanitize_polish_tone(self.settings.get("ai_polish_tone"))
+        lang = self.settings.get("language", "pt")
+        if hasattr(self, "polish_latest_btn"):
+            self.polish_latest_btn.configure(state="disabled")
+        self.status.configure(text=f"Polindo ditado com IA grátis ({POLISH_TONE_LABELS[tone]})...")
+        self._render_history()
+
+        def work():
+            result = polish_text(text, lang=lang, tone=tone)
+            updated = {k: v for k, v in entry.items() if k != "polishing"}
+            updated.setdefault("raw_text", text)
+            if result.polished_text:
+                updated["text"] = result.polished_text
+            updated["polished_tone"] = tone
+            updated["polished_source"] = result.source
+            try:
+                if updated.get("wav"):
+                    self.transcriber._replace_history_entry(updated)
+            except OSError:
+                pass
+            self._ui(self._finish_polish_entry, entry, updated, result)
+
+        threading.Thread(target=work, name="sussurro-polir", daemon=True).start()
+
+    def _finish_polish_entry(self, entry: dict, updated: dict, result):
+        entry.pop("polishing", None)
+        for i, current in enumerate(self.entries):
+            if current is entry or (updated.get("wav") and current.get("wav") == updated.get("wav")):
+                self.entries[i] = updated
+                break
+        if hasattr(self, "polish_latest_btn"):
+            self.polish_latest_btn.configure(state="normal")
+        self._render_history()
+        if result.source == "gateway":
+            quota_note = (f" · {result.quota_remaining} restantes hoje"
+                          if result.quota_remaining is not None else "")
+            self.status.configure(text=f"Texto polido com IA grátis: {result.changes_summary}{quota_note}")
+        else:
+            self.status.configure(text=f"{result.changes_summary} Texto original preservado.")
 
     def _play(self, path: str):
         if not Path(path).is_file():
@@ -4919,6 +5059,22 @@ class App:
     def _on_sounds(self):
         self.settings["feedback_sounds"] = bool(self.sounds_var.get())
         self._save()
+
+    def _on_ai_polish(self):
+        enabled = bool(self.ai_polish_var.get())
+        self.settings["ai_polish_enabled"] = enabled
+        self.transcriber.ai_polish_enabled = enabled
+        self._save()
+        self.status.configure(
+            text=("Polimento com IA grátis ativado para novos ditados."
+                  if enabled else "Polimento automático com IA desligado (modo 100% local)."))
+
+    def _on_ai_polish_tone(self, label: str):
+        tone = sanitize_polish_tone(POLISH_TONE_VALUES.get(label, label))
+        self.settings["ai_polish_tone"] = tone
+        self.transcriber.ai_polish_tone = tone
+        self._save()
+        self.status.configure(text=f"Tom do polimento: {POLISH_TONE_LABELS[tone]}.")
 
     def _sound(self, event):
         sussurro_sounds.play(event, enabled=bool(self.settings.get("feedback_sounds", False)))
