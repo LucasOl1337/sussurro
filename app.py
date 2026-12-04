@@ -4546,7 +4546,7 @@ class App:
 
         def work():
             result = polish_text(text, lang=lang, tone=tone)
-            updated = {k: v for k, v in entry.items() if k not in ("polishing", "audio_removed")}
+            updated = {k: v for k, v in entry.items() if k != "polishing"}
             updated.setdefault("raw_text", text)
             if result.polished_text:
                 updated["text"] = result.polished_text

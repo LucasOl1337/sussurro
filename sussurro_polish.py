@@ -7,6 +7,7 @@ deterministico local em HTTP 429 ou offline para nunca travar ou perder o ditado
 from __future__ import annotations
 
 from dataclasses import dataclass
+import http.client
 import json
 import os
 import re
@@ -228,7 +229,7 @@ def polish_text(
             quota_remaining=quota,
             error=f"http_{exc_code}",
         )
-    except (urlerror.URLError, TimeoutError, OSError) as exc:
+    except (urlerror.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
         return PolishResult(
             polished_text=local_fallback_polish(text, tone=safe_tone),
