@@ -108,6 +108,11 @@ footer{margin-top:96px;padding:40px 0 60px;border-top:1px solid var(--bd);color:
   .nav .links{display:none}
 }
 @media (max-width:560px){.pillars,.flow,.nums,.two{grid-template-columns:1fr}}
+.vitrine-bar{margin:56px 0 0;padding:24px 0 0;border-top:1px solid var(--bd);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 20px}
+.vitrine-bar span{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink3)}
+.vitrine-links{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:0;padding:0}
+.vitrine-links a{display:inline-flex;align-items:center;padding:5px 12px;border:1px solid var(--bd);border-radius:999px;font-size:13px;color:var(--ink2);transition:.15s}
+.vitrine-links a:hover{border-color:var(--acct);color:var(--acct);text-decoration:none}
 </style>
 </head>
 <body>
@@ -285,6 +290,18 @@ python -m venv .venv
     <p class="foot-note">No Wayland, instale <code>wl-clipboard</code> e <code>wtype</code> pra colar. As reuniões pedem <code>ffmpeg</code> e <code>parec</code>/<code>pacat</code> (libpulse). As regras de janela do Hyprland e a regra udev do headset estão em <a href="https://github.com/LucasOl1337/sussurro/tree/main/contrib/omarchy">contrib/omarchy</a>.</p>
   </section>
 
+  <aside class="vitrine-bar" data-vitrine-root="sussurro" aria-label="Mais projetos gratuitos de Lucas OL">
+    <span>Mais projetos gratuitos</span>
+    <ul class="vitrine-links">
+      <li><a href="https://lucasol1337.github.io/foco/?ref=sussurro" target="_blank" rel="noopener noreferrer" data-vitrine-target="foco">Foco ↗</a></li>
+      <li><a href="https://lucasol1337.github.io/RamDog/?ref=sussurro" target="_blank" rel="noopener noreferrer" data-vitrine-target="ramdog">RamDog ↗</a></li>
+      <li><a href="https://lucasol1337.github.io/ponte/?ref=sussurro" target="_blank" rel="noopener noreferrer" data-vitrine-target="ponte">Ponte ↗</a></li>
+      <li><a href="https://benchmark.symbiose.si/?ref=sussurro" target="_blank" rel="noopener noreferrer" data-vitrine-target="benchmark">Benchmark 3D ↗</a></li>
+      <li><a href="https://arrow.symbiose.si/?ref=sussurro" target="_blank" rel="noopener noreferrer" data-vitrine-target="arrow">The Last Arrow ↗</a></li>
+      <li><a href="https://lucas-ol.com/?ref=sussurro" target="_blank" rel="noopener noreferrer" data-vitrine-target="lucas-ol">lucas-ol.com ↗</a></li>
+    </ul>
+  </aside>
+
   <footer>
     <div>Sussurro · feito por <a href="https://github.com/LucasOl1337">LucasOl1337</a> · MIT</div>
     <div><a href="https://github.com/LucasOl1337/sussurro">GitHub</a> · <a href="https://github.com/LucasOl1337/sussurro/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/LucasOl1337/sussurro/issues">Issues</a></div>
@@ -294,5 +311,6 @@ python -m venv .venv
 const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}}),{threshold:.15});
 document.querySelectorAll('.reveal').forEach(el=>io.observe(el));
 </script>
+<script defer src="https://benchmark.symbiose.si/_ph/ph.js" data-app="sussurro" crossorigin="anonymous"></script>
 </body>
 </html>
