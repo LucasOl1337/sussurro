@@ -49,19 +49,19 @@ VITRINE_PROJECTS: tuple[VitrineProject, ...] = (
         slug="foco",
         name="Foco",
         tagline="Player de música com DJ adaptativo e sprints de foco no terminal.",
-        url=with_ref("https://lucasol1337.github.io/foco/"),
+        url=with_ref("https://foco.symbiose.si/"),
     ),
     VitrineProject(
         slug="ramdog",
         name="RamDog",
         tagline="Monitor leve de memória e processos para liberar RAM sem susto.",
-        url=with_ref("https://lucasol1337.github.io/RamDog/"),
+        url=with_ref("https://ramdog.symbiose.si/"),
     ),
     VitrineProject(
         slug="ponte",
         name="Ponte",
         tagline="Terminal remoto e controle ágil da sua máquina pelo celular.",
-        url=with_ref("https://lucasol1337.github.io/ponte/"),
+        url=with_ref("https://ponte.symbiose.si/"),
     ),
     VitrineProject(
         slug="lucas-ol",
