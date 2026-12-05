@@ -89,9 +89,10 @@ class VitrineTests(unittest.TestCase):
             query = parse_qs(parsed.query)
             self.assertEqual(query.get("ref"), ["sussurro"], project.url)
 
-    def test_support_url_hidden_by_default_and_strict_https(self):
-        self.assertIsNone(vitrine.support_url({}))
+    def test_support_url_defaults_and_strict_https(self):
+        self.assertEqual(vitrine.support_url({}), "https://ia.symbiose.si/support?ref=sussurro")
         self.assertIsNone(vitrine.support_url({"SUSSURRO_SUPPORT_URL": ""}))
+        self.assertIsNone(vitrine.support_url({"SUSSURRO_SUPPORT_URL": "off"}))
         self.assertIsNone(vitrine.support_url({"SUSSURRO_SUPPORT_URL": "   "}))
         self.assertIsNone(vitrine.support_url({"SUSSURRO_SUPPORT_URL": "http://buymeacoffee.com/lucas"}))
         self.assertIsNone(vitrine.support_url({"SUSSURRO_SUPPORT_URL": "javascript:alert(1)"}))

@@ -84,11 +84,16 @@ VITRINE_PROJECTS: tuple[VitrineProject, ...] = (
 )
 
 
+DEFAULT_SUPPORT_URL = "https://ia.symbiose.si/support"
+
+
 def support_url(env: Mapping[str, str] | None = None, *, ref: str = APP_REF) -> str | None:
-    """Retorna a URL de apoio com ?ref=sussurro, ou None quando oculta/invalida."""
+    """Retorna a URL de apoio com ?ref=sussurro (padrao ia.symbiose.si/support), ou None quando oculta/invalida."""
     source = os.environ if env is None else env
+    if SUPPORT_ENV_VAR not in source:
+        return with_ref(DEFAULT_SUPPORT_URL, ref=ref)
     raw = (source.get(SUPPORT_ENV_VAR) or "").strip()
-    if not is_safe_https_url(raw):
+    if not raw or raw.lower() in {"off", "none", "0"} or not is_safe_https_url(raw):
         return None
     return with_ref(raw, ref=ref)
 
