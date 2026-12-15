@@ -9,3 +9,6 @@ pillow
 soundcard>=0.4
 # STT na nuvem (opcional, ElevenLabs e xAI); ja vem com o huggingface_hub
 httpx>=0.27
+# Google Agenda (iCal de leitura, inclusive recorrências e exceções)
+icalendar>=6,<8
+recurring-ical-events>=3.4,<4

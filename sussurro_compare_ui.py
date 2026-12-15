@@ -10,6 +10,7 @@ import numpy as np
 
 from sussurro_compare import ClipRecorder, Comparison, SAMPLE_RATE, MAX_SECONDS
 from sussurro_models import MODEL_LABELS, fallback_config, is_cloud
+from sussurro_widgets import ComboBox
 
 
 def short_name(model):
@@ -51,15 +52,15 @@ class ComparisonPanel(ctk.CTkFrame):
             self.model_vars[model] = (var, box)
         options = ctk.CTkFrame(self, fg_color='transparent')
         options.pack(fill='x', padx=16)
-        self.device = ctk.CTkComboBox(options, values=['Mesmo do ditado', 'CPU', 'GPU NVIDIA'],
+        self.device = ComboBox(options, values=['Mesmo do ditado', 'CPU', 'GPU NVIDIA'],
                                       state='readonly', width=170, font=self.font)
         self.device.set('Mesmo do ditado')
         self.device.pack(side='left')
-        self.mode = ctk.CTkComboBox(options, values=['Paralelo (2 por vez)', 'Individual (1 por vez)'],
+        self.mode = ComboBox(options, values=['Paralelo (2 por vez)', 'Individual (1 por vez)'],
                                     state='readonly', width=200, font=self.font)
         self.mode.set('Paralelo (2 por vez)')
         self.mode.pack(side='left', padx=8)
-        self.language = ctk.CTkComboBox(options, values=['pt', 'en', 'auto'], state='readonly',
+        self.language = ComboBox(options, values=['pt', 'en', 'auto'], state='readonly',
                                         width=80, font=self.font)
         self.language.set(host.settings['language'])
         self.language.pack(side='left')

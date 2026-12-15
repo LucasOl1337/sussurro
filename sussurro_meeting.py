@@ -719,15 +719,19 @@ def clock(ms):
     return f"{h}:{m:02}:{s:02}" if h else f"{m:02}:{s:02}"
 
 
-def to_markdown(title, date, transcript, names=None, headings=None):
+def to_markdown(title, date, transcript, names=None, headings=None, *, invitation=None, suggested=False):
     """`names` troca o rotulo pelo nome dado pelo usuario (Remoto 2 -> Marina)."""
     names = names or {}
     h = headings or {"date": "Data", "duration": "Duração", "language": "Idioma",
                      "transcript": "Transcrição", "empty": "_Nenhuma fala reconhecida._"}
     out = [f"# {title}", "", f"- **{h['date']}:** {date}",
            f"- **{h['duration']}:** {clock(transcript.duration_secs * 1000)}",
-           f"- **{h['language']}:** {LANGUAGES.get(transcript.language, transcript.language)}", "",
-           f"## {h['transcript']}", ""]
+           f"- **{h['language']}:** {LANGUAGES.get(transcript.language, transcript.language)}"]
+    if invitation and invitation.get("guests"):
+        out.append("- **Convidados:** " + ", ".join(invitation["guests"]))
+        if suggested:
+            out.append("- Nome da voz remota sugerido pelo convite.")
+    out.extend(["", f"## {h['transcript']}", ""])
     if not transcript.lines:
         out.append(h["empty"])
     for line in transcript.lines:

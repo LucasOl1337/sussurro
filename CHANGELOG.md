@@ -4,6 +4,8 @@ As mudanças de cada versão do Sussurro são registradas aqui. As versões segu
 
 ## [Não lançado]
 
+- **Análise automática da reunião com IA:** quando a transcrição termina (gravação, áudio importado ou **Refazer com**), o texto vai para o Gemini 4 Neon pelo `agy`, na conta escolhida no `agyacc`, e a reunião ganha a aba **Análise** com resumo, decisões, tarefas com dono e prazo, pontos em aberto e próximos passos. Cada item traz o horário da fala, e clicar nele toca o áudio dali. Uma reunião de 5 min saiu em 25 s. A análise fica em `analise.md`, ao lado da transcrição; **Refazer análise** pede outra, **Cancelar análise** derruba o pedido e **Copiar** copia a aba aberta. Só o texto sai do PC: o `agy` roda sem ferramentas (`--sandbox`, `toolPermission: strict` só nessa chamada), recebe o pedido pela entrada padrão e a conversa que ele salva é apagada pelo id ao terminar. A caixa **Analisar com IA ao terminar** (`meeting_analysis`) desliga, e o texto de privacidade da aba passa a dizer o que sai da máquina. Modelo em `SUSSURRO_ANALYSIS_MODEL` (padrão `gemini-4-neon-high`).
+
 ## [0.12.0] — 2026-11-20
 
 - **Barra de ditado no estilo do Wispr Flow:** cápsula preta de 103×30 com borda fina, botões redondos de 18 px (× à esquerda, ✓ à direita) e dez barras de 2 px que pulsam com o nível do áudio, cada uma com seu atraso no ciclo de 1 s. Transcrevendo, as barras apagam e um círculo girando ocupa o lugar do ✓; o × volta com o mouse em cima. Entra e sai com fade de 280 ms; erro deixa a borda vermelha e rola o motivo começando do início. A regra do Omarchy acompanha o tamanho (103×30, `rounding = 15`).

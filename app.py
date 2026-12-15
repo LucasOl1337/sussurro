@@ -13,8 +13,11 @@ from sussurro_hypr import Hypr
 import sussurro_hyprbind as hyprbind
 import sussurro_devices as devmod
 
+# No login do Linux, mantenha a janela recolhida ate o usuario pedir.
+START_IN_TRAY = sys.platform.startswith("linux") and sys.argv[1:] == ["--background"]
+
 # O atalho sai ANTES de carregar interface, audio e bibliotecas CUDA.
-if __name__ == "__main__" and _cli(sys.argv):
+if __name__ == "__main__" and not START_IN_TRAY and _cli(sys.argv):
     raise SystemExit(0)
 
 if __name__ == "__main__":
@@ -25,7 +28,8 @@ if __name__ == "__main__":
         raise SystemExit(1)
     if running:
         try:
-            ipc_send("show")
+            if not START_IN_TRAY:
+                ipc_send("show")
         except OSError as e:
             print(f"Nao foi possivel reabrir o Sussurro: {e}", file=sys.stderr)
             raise SystemExit(1)
@@ -44,6 +48,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -77,7 +82,6 @@ _prepare_cuda_libs()
 
 import customtkinter as ctk
 import sussurro_widgets
-sussurro_widgets.apply()  # lista suspensa que o compositor esticou volta ao tamanho certo
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 from sussurro_compare_ui import ComparisonPanel
@@ -256,6 +260,7 @@ DEFAULT_SETTINGS = {
     "meeting_pos": {"monitor": None, "rel": [0.5, 1.0]},  # indicador de reuniao
     "feedback_sounds": False,
     "meeting_engine": LOCAL_DEFAULT,  # qualquer modelo do seletor (aba REUNIAO)
+    "meeting_analysis": True,  # ao terminar a transcricao, analise do Gemini Neon pelo agy
     "devices": dict(devmod.DEFAULTS),  # gestos de dispositivos (aba OMARCHY, so Linux)
 }
 
@@ -3908,8 +3913,9 @@ class HistoryList(ctk.CTkFrame):
 
 
 class App:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, *, start_in_tray=False):
         self.root = root
+        self.start_in_tray = start_in_tray
         root.title("Sussurro")
         assets = Path(__file__).with_name("assets")
         ico, png = assets / "sussurro.ico", assets / "sussurro.png"
@@ -4144,13 +4150,13 @@ class App:
 
     def _combo(self, master, values, current, command, width=220):
         """Dropdown do Hub: branco, borda fina, cantos de 8."""
-        box = ctk.CTkComboBox(master, values=values, command=command, state="readonly",
-                              width=width, height=38, corner_radius=8, border_width=1,
-                              fg_color=WHITE, border_color=BORDER_STRONG,
-                              button_color=WHITE, button_hover_color=SURFACE_3,
-                              dropdown_fg_color=WHITE, dropdown_hover_color=SURFACE_3,
-                              dropdown_text_color=INK, text_color=INK,
-                              font=self._font(14), dropdown_font=self._font(14))
+        box = sussurro_widgets.ComboBox(master, values=values, command=command, state="readonly",
+                                       width=width, height=38, corner_radius=8, border_width=1,
+                                       fg_color=WHITE, border_color=BORDER_STRONG,
+                                       button_color=WHITE, button_hover_color=SURFACE_3,
+                                       dropdown_fg_color=WHITE, dropdown_hover_color=SURFACE_3,
+                                       dropdown_text_color=INK, text_color=INK,
+                                       font=self._font(14), dropdown_font=self._font(14))
         box.set(current)
         return box
 
@@ -4204,6 +4210,15 @@ class App:
         card.grid_columnconfigure(0, weight=1)
         rows = []
 
+        def wrap_to_width(parent, label, limit, padding=0):
+            def fit(event):
+                scale = ctk.ScalingTracker.get_widget_scaling(label)
+                wrap = max(1, min(limit, int(event.width / scale) - padding))
+                if label.cget("wraplength") != wrap:
+                    label.configure(wraplength=wrap)
+
+            tk.Misc.bind(parent, "<Configure>", fit, add=True)
+
         def row(title, desc=None, var=None):
             r = len(rows) * 2
             if rows:  # separador entre linhas, recuado como no Hub
@@ -4219,6 +4234,7 @@ class App:
                                    anchor="w", justify="left", wraplength=440,
                                    font=self._font(15))
                 lab.pack(fill="x", pady=(4, 0))
+                wrap_to_width(cell, lab, 440)
             rows.append(cell)
             return r, lab
 
@@ -4292,15 +4308,20 @@ class App:
                             width=44, switch_width=40, switch_height=22,
                             fg_color=BORDER_STRONG, progress_color=INK,
                             button_color=WHITE, button_hover_color=WHITE), r)
-        ctk.CTkLabel(page, text="A barra de gravação pode ser arrastada pelo meio para outro "
-                                "lugar. Reunião transcreve sempre no PC.",
-                     text_color=INK_3, anchor="w", justify="left", wraplength=640,
-                     font=self._font(13)).pack(fill="x", padx=4)
+        footer = ctk.CTkLabel(page, text="A barra de gravação pode ser arrastada pelo meio para outro "
+                                        "lugar. Reunião transcreve sempre no PC.",
+                              text_color=INK_3, anchor="w", justify="left", wraplength=640,
+                              font=self._font(13))
+        footer.pack(fill="x", padx=4)
+        wrap_to_width(page, footer, 640, padding=8)
         return page
 
     def _close(self):
-        # fechar a janela (Super+W, X) encerra o app, como qualquer programa
-        self._quit()
+        if self.start_in_tray:
+            self._end_capture()
+            self.root.withdraw()
+        else:
+            self._quit()
 
     def _show(self):
         self.root.deiconify()
@@ -4317,7 +4338,6 @@ class App:
             if self.gestures is not None:
                 self.gestures.stop()
             self.transcriber.cancel(from_processing=True)
-            self.bar.hide()
         self.root.destroy()
 
     # -- abas / historico ----------------------------------------------------
@@ -4673,24 +4693,30 @@ class App:
         form.pack(fill="x", pady=(0, 8))
         form.grid_columnconfigure(0, weight=3)
         form.grid_columnconfigure(1, weight=2)
-        ctk.CTkLabel(form, text="Sai assim (separe variantes por vírgula)", text_color=INK_3,
+        ctk.CTkLabel(form, text="Palavra ou expressão", text_color=INK_3,
                      anchor="w", font=self._font(13, "semibold")).grid(
             row=0, column=0, sticky="ew", padx=(2, 0))
-        ctk.CTkLabel(form, text="Deve virar", text_color=INK_3, anchor="w",
+        ctk.CTkLabel(form, text="Sai assim (opcional)", text_color=INK_3, anchor="w",
                      font=self._font(13, "semibold")).grid(row=0, column=1, sticky="ew", padx=(10, 0))
 
-        def field(placeholder, col):
-            e = ctk.CTkEntry(form, placeholder_text=placeholder, height=38, corner_radius=8,
+        def field(col):
+            e = ctk.CTkEntry(form, height=38, corner_radius=8,
                              border_width=1, fg_color=WHITE, border_color=BORDER_STRONG,
-                             text_color=INK, placeholder_text_color=INK_3, font=self._font(15))
+                             text_color=INK, font=self._font(15))
             e.grid(row=1, column=col, sticky="ew", padx=(0 if col == 0 else 10, 0), pady=(6, 0))
             e.bind("<Return>", lambda _ev: self._lib_add())
             return e
 
-        self.lib_wrong = field("grock, groque, grote", 0)
-        self.lib_right = field("Grok", 1)
+        self.lib_right = field(0)
+        self.lib_wrong = field(1)
         self._secondary(form, "Adicionar", self._lib_add, height=38).grid(
             row=1, column=2, padx=(10, 0), pady=(6, 0))
+        ctk.CTkLabel(form, text="Pista para o próximo ditado.", text_color=INK_3,
+                     anchor="w", font=self._font(12)).grid(
+            row=2, column=0, sticky="ew", padx=(2, 0), pady=(4, 0))
+        ctk.CTkLabel(form, text="Separe as variantes por vírgula.", text_color=INK_3,
+                     anchor="w", font=self._font(12)).grid(
+            row=2, column=1, sticky="ew", padx=(10, 0), pady=(4, 0))
         self.lib_list = ctk.CTkScrollableFrame(wrap, fg_color=WHITE, corner_radius=16,
                                                border_width=1, border_color=BORDER)
         self.lib_list.pack(fill="both", expand=True, pady=(8, 0))
@@ -4714,24 +4740,30 @@ class App:
                           font=self._font(13)).pack(side="right", anchor="n", padx=(6, 10), pady=10)
             ctk.CTkLabel(row, text=entry["certo"], text_color=INK, width=150, anchor="w",
                          font=self._font(15, "semibold")).pack(side="left", padx=(16, 8), pady=14)
-            ctk.CTkLabel(row, text=", ".join(entry["erros"]), text_color=INK_3,
+            ctk.CTkLabel(row, text=", ".join(entry["erros"]) or "Palavra avulsa", text_color=INK_3,
                          anchor="w", justify="left", wraplength=420,
                          font=self._font(15)).pack(side="left", fill="x", expand=True, pady=14)
 
     def _lib_add(self):
         certo = self.lib_right.get().strip()
         erros = [w.strip() for w in self.lib_wrong.get().split(",") if w.strip()]
-        if not certo or not erros:
-            self.status.configure(text="Biblioteca: preencha o que sai errado e o termo certo.")
+        if not certo:
+            self.status.configure(text="Digite a palavra ou expressão que você quer cadastrar.")
+            self.lib_right.focus_set()
             return
+        existente = any(e["certo"].lower() == certo.lower() for e in self.library.entries)
         novos = self.library.add(certo, erros)
         self.lib_wrong.delete(0, "end")
         self.lib_right.delete(0, "end")
         self._render_library()
         self._stats_dirty = True
-        self.status.configure(
-            text=f"Biblioteca: {novos} variante(s) viram \"{certo}\"."
-            if novos else f"Biblioteca: essas variantes ja estavam em \"{certo}\".")
+        if novos:
+            mensagem = f'Variantes salvas para "{certo}".'
+        elif existente:
+            mensagem = f'"{certo}" já está no dicionário.'
+        else:
+            mensagem = f'"{certo}" adicionado ao vocabulário do próximo ditado.'
+        self.status.configure(text=mensagem)
 
     def _lib_remove(self, index: int):
         certo = self.library.entries[index]["certo"]
@@ -4822,7 +4854,7 @@ class App:
         cur = self.devcfg.get("fallback_source")
         current = (devmod.pretty_source(cur) if cur in self.dev_sources
                    else self.dev_source_labels[0])
-        self.dev_fallback = ctk.CTkComboBox(
+        self.dev_fallback = sussurro_widgets.ComboBox(
             pr, values=self.dev_source_labels, command=self._on_dev_fallback, state="readonly",
             height=38, corner_radius=8, border_width=1, fg_color=WHITE, border_color=BORDER_STRONG,
             button_color=WHITE, button_hover_color=SURFACE_3, dropdown_fg_color=WHITE,
@@ -5395,6 +5427,8 @@ if __name__ == "__main__":
     # className no Linux casa com StartupWMClass=Sussurro do .desktop (no Windows o
     # AppUserModelID ja cuida do agrupamento na taskbar).
     root = ctk.CTk() if IS_WIN else ctk.CTk(className="Sussurro")
+    if START_IN_TRAY:
+        root.withdraw()
     if not IS_WIN:
         # Sem cursor proprio, frame e label herdam o cursor padrao do X, que no
         # XWayland do Hyprland (Omarchy 4.5) e uma imagem 24x24 transparente: o
@@ -5404,5 +5438,15 @@ if __name__ == "__main__":
         root.option_add("*Toplevel.cursor", "left_ptr")
     sussurro_widgets.paste_replaces_selection(root)
     sussurro_widgets.scale_tk_fonts(root, UI_SCALE)
-    App(root)
-    root.mainloop()
+    app = App(root, start_in_tray=START_IN_TRAY)
+    if START_IN_TRAY:
+        signal.signal(signal.SIGTERM, lambda *_: root.after_idle(app._quit))
+        tray_script = Path(__file__).with_name("contrib") / "omarchy" / "sussurro-tray.py"
+        tray = subprocess.Popen(["/usr/bin/python3", str(tray_script)])
+        try:
+            root.mainloop()
+        finally:
+            tray.terminate()
+            tray.wait()
+    else:
+        root.mainloop()

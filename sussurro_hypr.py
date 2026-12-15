@@ -23,6 +23,26 @@ _MON_TTL = 3.0  # s: cache da lista de monitores
 _SKIP_PASTE_CLASSES = frozenset({"Sussurro", "SussurroBar"})
 
 
+def _workspace_key(workspace) -> str | None:
+    """Identificador estavel do workspace no IPC do Hyprland.
+
+    No Hyprland 0.57+ (Omarchy 4.5), workspaces especiais como
+    `special:scratchpad` nao trazem `id`, apenas `address`/`name`
+    (vazios quando nenhum especial esta aberto). Em versoes anteriores,
+    vinham com `id` negativo (e `0` quando fechado).
+    """
+    if not isinstance(workspace, dict):
+        return None
+    for field in ("address", "id", "name"):
+        value = workspace.get(field)
+        if value is None or isinstance(value, bool) or value == "" or value == 0:
+            continue
+        text = str(value)
+        if text and text != "0":
+            return text
+    return None
+
+
 def _socket_path() -> Path | None:
     run = os.environ.get("XDG_RUNTIME_DIR")
     if not run:
@@ -179,14 +199,15 @@ class Hypr:
                         and m["y"] <= y < m["y"] + logical_size(m)[1]), None)
         if monitor is None:
             return None
-        special = (monitor.get("specialWorkspace") or {}).get("id", 0)
-        visible_workspace = special or (monitor.get("activeWorkspace") or {}).get("id")
+        special = _workspace_key(monitor.get("specialWorkspace"))
+        visible_workspace = special or _workspace_key(monitor.get("activeWorkspace"))
         hits = []
         for client in clients:
             if not client.get("mapped") or client.get("hidden"):
                 continue
-            if ((client.get("workspace") or {}).get("id") != visible_workspace
-                    and not client.get("pinned")):
+            client_workspace = _workspace_key(client.get("workspace"))
+            if not client.get("pinned") and (
+                    not visible_workspace or client_workspace != visible_workspace):
                 continue
             cls = (client.get("class") or client.get("initialClass") or "")
             if cls in _SKIP_PASTE_CLASSES and not include_bar:

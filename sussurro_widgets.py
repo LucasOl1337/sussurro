@@ -1,31 +1,134 @@
-"""Remendos nos widgets do CustomTkinter que o Hyprland/XWayland quebra.
+"""Widgets e ajustes do CustomTkinter para o Sussurro."""
+import sys
+import tkinter as tk
+import tkinter.font as tkfont
 
-Lista suspensa gigante: o DropdownMenu do CTkComboBox e um `tk.Menu` criado uma vez e
-reaproveitado. Quando o compositor estica a janela do menu por fora (no Omarchy ela
-ja apareceu com 922x760, o tamanho exato do seletor "Importar audio" aberto antes), o
-Tk guarda esse tamanho e toda abertura seguinte desenha um retangulo branco enorme
-com "pt/en/auto" no canto, por cima da tela. Nem `wm geometry` nem refazer as
-entradas devolvem o tamanho; so um menu novo nasce com o tamanho pedido. Entao cada
-abertura cria a lista de novo (custa microssegundos: sao poucas entradas).
-"""
 import customtkinter as ctk
-from customtkinter.windows.widgets.core_widget_classes import DropdownMenu
-
-_APPLIED = False
 
 
-def fresh_dropdown(box):
-    """Troca a lista do combo por uma nova com as mesmas cores, fonte e valores."""
-    old = box._dropdown_menu
-    menu = DropdownMenu(master=box, values=box._values, command=box._dropdown_callback,
-                        fg_color=old.cget("fg_color"), hover_color=old.cget("hover_color"),
-                        text_color=old.cget("text_color"), font=old.cget("font"))
-    box._dropdown_menu = menu
-    try:
-        old.destroy()
-    except Exception:  # menu ja destruido junto com a janela: nada a soltar
-        pass
-    return menu
+class _DropdownList(tk.Listbox):
+    """Lista dentro da janela: o XWayland pode deslocar ou esticar um tk.Menu."""
+
+    NAME = "sussurro_dropdown"
+
+    def __init__(self, window):
+        super().__init__(window, name=self.NAME, borderwidth=0, highlightthickness=1,
+                         activestyle="none", exportselection=False, takefocus=False)
+        self.owner = None
+        self.bind("<ButtonRelease-1>", self._choose_at_pointer)
+        self.bind("<Return>", lambda _: self._choose(self.index(tk.ACTIVE)))
+        self.bind("<Escape>", lambda _: self.close(restore_focus=True))
+        self.bind("<FocusOut>", lambda _: self.after_idle(self._close_if_unfocused))
+        for event in ("<ButtonPress-1>", "<Button-4>", "<Button-5>", "<MouseWheel>"):
+            window.bind(event, self._close_outside, add=True)
+        window.bind("<Configure>", self._window_changed, add=True)
+
+    def open_for(self, box):
+        window = self.master
+        values = box.cget("values")
+        font = tkfont.Font(root=window, font=box._apply_font_scaling(box.cget("dropdown_font")))
+        text_color = box._apply_appearance_mode(box.cget("dropdown_text_color"))
+        border_color = box._apply_appearance_mode(box.cget("border_color"))
+        self.configure(font=font, fg=text_color, selectforeground=text_color,
+                       highlightbackground=border_color, highlightcolor=border_color,
+                       bg=box._apply_appearance_mode(box.cget("dropdown_fg_color")),
+                       selectbackground=box._apply_appearance_mode(box.cget("dropdown_hover_color")))
+        self._font = font
+        self.delete(0, tk.END)
+        self.insert(tk.END, *values)
+        current = box.get()
+        selected = values.index(current) if current in values else 0
+        self.activate(selected)
+        self.selection_set(selected)
+
+        # Coordenadas relativas à janela, inclusive dentro de um frame rolável.
+        x = box.winfo_rootx() - window.winfo_rootx()
+        y = box.winfo_rooty() - window.winfo_rooty()
+        gap = max(1, round(box._apply_widget_scaling(3)))
+        bottom = y + box.winfo_height() + gap
+        below = window.winfo_height() - bottom
+        above = y - gap
+        self.configure(height=len(values))
+        height = self.winfo_reqheight()
+        opens_below = below >= height or below >= above
+        height = min(height, below if opens_below else above)
+        width = min(window.winfo_width(),
+                    max(box.winfo_width(), max(map(font.measure, values)) + 4 * gap))
+        self.owner = box
+        self.place(x=max(0, min(x, window.winfo_width() - width)),
+                   y=bottom if opens_below else above - height, width=width, height=height)
+        self.lift()
+        self.see(selected)
+        # O canvas da seta pode receber foco enquanto o clique ainda é processado.
+        self.after_idle(lambda: self.focus_set() if self.owner is box else None)
+
+    def close(self, restore_focus=False):
+        owner, self.owner = self.owner, None
+        self.place_forget()
+        if owner is not None and restore_focus:
+            owner.focus()
+        return "break"
+
+    def _close_outside(self, event):
+        if self.owner is not None and event.widget is not self:
+            if event.num != 1 or not str(event.widget).startswith(f"{self.owner}."):
+                self.close()
+
+    def _window_changed(self, event):
+        if event.widget is self.master and self.owner is not None:
+            self.close()
+
+    def _close_if_unfocused(self):
+        if self.owner is not None and self.focus_get() is not self:
+            self.close()
+
+    def _choose_at_pointer(self, event):
+        index = self.nearest(event.y)
+        bounds = self.bbox(index)
+        if bounds and bounds[1] <= event.y < bounds[1] + bounds[3]:
+            return self._choose(index)
+
+    def _choose(self, index):
+        if self.owner is not None:
+            owner, value = self.owner, self.get(index)
+            self.close(restore_focus=True)
+            if owner.cget("state") != tk.DISABLED and value in owner.cget("values"):
+                owner._dropdown_callback(value)
+        return "break"
+
+
+class _LinuxComboBox(ctk.CTkComboBox):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._entry.bind("<Alt-Down>", self._entry_toggle, add=True)
+        if self.cget("state") == "readonly":
+            for event in ("<ButtonPress-1>", "<Return>", "<space>"):
+                self._entry.bind(event, self._entry_toggle, add=True)
+        tk.Misc.bind(self, "<Unmap>", self._close_on_unmap, add=True)
+
+    def _clicked(self, event=None):
+        popup = self.winfo_toplevel().children.get(_DropdownList.NAME)
+        if popup is not None and popup.owner is self:
+            popup.close(restore_focus=True)
+        elif self.cget("state") != tk.DISABLED and self.cget("values"):
+            self._open_dropdown_menu()
+
+    def _entry_toggle(self, event):
+        self._clicked()
+        return "break"
+
+    def _open_dropdown_menu(self):
+        window = self.winfo_toplevel()
+        popup = window.children.get(_DropdownList.NAME) or _DropdownList(window)
+        popup.open_for(self)
+
+    def _close_on_unmap(self, event):
+        popup = self.winfo_toplevel().children.get(_DropdownList.NAME)
+        if popup is not None and popup.owner is self:
+            popup.close()
+
+
+ComboBox = _LinuxComboBox if sys.platform.startswith("linux") else ctk.CTkComboBox
 
 
 # Colar por cima da selecao. No X11 (XWayland incluso) o <<Paste>> padrao do Entry do Tk
@@ -45,21 +148,6 @@ ENTRY_PASTE = """
 def paste_replaces_selection(root):
     """Liga, para todo Entry do app, o colar que substitui o texto selecionado."""
     root.tk.call("bind", "Entry", "<<Paste>>", ENTRY_PASTE)
-
-
-def apply():
-    """Liga o remendo em todo CTkComboBox (uma vez por processo)."""
-    global _APPLIED
-    if _APPLIED:
-        return
-    original = ctk.CTkComboBox._open_dropdown_menu
-
-    def _open_dropdown_menu(self):
-        fresh_dropdown(self)
-        original(self)
-
-    ctk.CTkComboBox._open_dropdown_menu = _open_dropdown_menu
-    _APPLIED = True
 
 
 def ui_scale(settings=None, hypr=None, env=None):

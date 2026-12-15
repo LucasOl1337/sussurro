@@ -14,11 +14,15 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+import sussurro_analysis as analysis
+import sussurro_calendar as calendar
+from sussurro_calendar_ui import Agenda
 import sussurro_meeting as meeting
 import sussurro_meeting_audio as rec
 import sussurro_titles as titles
 from sussurro_cloud import is_cloud
 from sussurro_models import LOCAL_DEFAULT, MEETING_ENGINES, normalize_meeting_engine
+from sussurro_widgets import ComboBox
 
 # paleta clara do Hub (mesmos tons do app.py)
 BG = '#fcfcfb'
@@ -43,6 +47,15 @@ ABOUT = {
     'cloud': 'Grava o microfone padrão e o que o PC toca, em trilhas separadas. Nenhum bot entra na call. Ao parar, '
              'só os trechos com som de cada lado vão para {name}, que transcreve e separa as vozes; o áudio e a '
              'transcrição ficam no PC.',
+    # com a analise ligada o texto da transcricao vai pro Gemini: a tela nao pode dizer "nada sai"
+    'local_analysis': 'Grava o microfone padrão e o que o PC toca, em trilhas separadas. Nenhum bot entra na call '
+                      'e o áudio não sai da máquina: tudo é transcrito no PC com o modelo escolhido (na GPU, se '
+                      'houver). Com a análise ligada, só o texto da transcrição vai para o {model}, pelo agy.',
+    'cloud_analysis': ' Com a análise ligada, o texto da transcrição também vai para o {model}, pelo agy.',
+}
+HINT = {
+    'transcript': 'Clique numa linha para ouvir dali. Renomeie quem falou nos campos acima.',
+    'analysis': 'Clique num horário para ouvir a reunião dali.',
 }
 SIDE_W = 190                 # coluna da lista de reunioes
 TITLE_CHARS = 24             # titulo maior que isso vira reticencias na lista
@@ -60,6 +73,7 @@ class MeetingPanel(ctk.CTkFrame):
         self.font = (host.FONT_UI, 14)
         self.events = queue.Queue()
         self.sources = None          # (mic, pc) enquanto a aba esta aberta ou gravando
+        self.invitation = None
         self.recording = False
         self.paused = False
         self.elapsed = 0.0           # segundos gravados, sem as pausas
@@ -73,6 +87,9 @@ class MeetingPanel(ctk.CTkFrame):
         self.visible = False
         self.closed = False
         self.job_engine = None       # motor do trabalho em curso (fixo do inicio ao fim)
+        self.analysis_jobs = {}      # numero -> {folder, abort, auto}: analises do Gemini em curso
+        self.analysis_seq = 0
+        self.view_mode = 'transcript'  # o que a tela de pronta mostra: 'transcript' ou 'analysis'
 
         self.side = self._build_side()
         self.side.pack(side='left', fill='y', padx=(12, 0), pady=12)
@@ -99,7 +116,7 @@ class MeetingPanel(ctk.CTkFrame):
         return ctk.CTkButton(master, **opts)
 
     def _combo(self, master, values, current, width, command=None):
-        box = ctk.CTkComboBox(master, values=list(values), state='readonly', width=width, height=36,
+        box = ComboBox(master, values=list(values), state='readonly', width=width, height=36,
                               font=self.font, fg_color='#ffffff', border_color=BORDER, border_width=1,
                               button_color='#ffffff', button_hover_color=FIELD_HOVER,
                               dropdown_fg_color='#ffffff', dropdown_hover_color=FIELD_HOVER,
@@ -132,7 +149,7 @@ class MeetingPanel(ctk.CTkFrame):
         return side
 
     def _build_ready(self):
-        view = ctk.CTkFrame(self.main, fg_color='transparent')
+        view = ctk.CTkScrollableFrame(self.main, fg_color='transparent')
         top = ctk.CTkFrame(view, fg_color='transparent')
         top.pack(fill='x', padx=16, pady=(12, 0))
         top.grid_columnconfigure(0, weight=1)
@@ -147,6 +164,8 @@ class MeetingPanel(ctk.CTkFrame):
         self.language = self._combo(top, LANG_CHOICES, lang if lang in LANG_CHOICES else 'pt', 80)
         self.language.grid(row=1, column=1, padx=(8, 0), pady=(4, 0))
 
+        self.agenda = Agenda(view, self)
+        self.agenda.pack(fill='x', padx=16, pady=(10, 0), before=top)
         self.recovery = ctk.CTkFrame(view, fg_color=FIELD, corner_radius=8)
         self.recovery_label = ctk.CTkLabel(self.recovery, text='', text_color=INK, font=self.font,
                                            anchor='w', justify='left')
@@ -185,6 +204,13 @@ class MeetingPanel(ctk.CTkFrame):
         ctk.CTkCheckBox(view, text='Separar vozes do mesmo lado', variable=self.voices,
                         font=self.font, fg_color=ACCENT, hover_color=ACCENT_HOVER,
                         text_color=INK_2).pack(anchor='w', padx=16, pady=(10, 0))
+        has_agy = bool(analysis.find_agy())
+        self.auto_analysis = ctk.BooleanVar(value=bool(self.host.settings.get('meeting_analysis', True)) and has_agy)
+        ctk.CTkCheckBox(view, text=f'Analisar com IA ao terminar ({analysis.label().split(" (")[0]}, pelo agy)' if has_agy
+                        else 'Analisar com IA ao terminar (agy não encontrado)',
+                        variable=self.auto_analysis, command=self._on_auto_analysis, font=self.font,
+                        fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=INK_2,
+                        state='normal' if has_agy else 'disabled').pack(anchor='w', padx=16, pady=(8, 0))
 
         imports = ctk.CTkFrame(view, fg_color='transparent')
         imports.pack(fill='x', padx=16, pady=(16, 0))
@@ -214,10 +240,20 @@ class MeetingPanel(ctk.CTkFrame):
         return ENGINE_VALUES.get(self.engine.get(), 'local')
 
     def _describe_engine(self, engine):
+        analyzing = self.auto_analysis.get()
+        model = analysis.label().split(' (')[0]
         if is_cloud(engine):
-            self.about.configure(text=ABOUT['cloud'].format(name=MEETING_ENGINES[engine].split(' · ')[0]))
+            text = ABOUT['cloud'].format(name=MEETING_ENGINES[engine].split(' · ')[0])
+            if analyzing:
+                text += ABOUT['cloud_analysis'].format(model=model)
         else:
-            self.about.configure(text=ABOUT['local'])
+            text = ABOUT['local_analysis'].format(model=model) if analyzing else ABOUT['local']
+        self.about.configure(text=text)
+
+    def _on_auto_analysis(self):
+        self.host.settings['meeting_analysis'] = bool(self.auto_analysis.get())
+        self.host._save()
+        self._describe_engine(self.selected_engine())
 
     def _on_engine(self, _label=None):
         engine = self.selected_engine()
@@ -281,18 +317,37 @@ class MeetingPanel(ctk.CTkFrame):
         self.again_language = self._combo(again, LANG_CHOICES, 'pt', 66)
         self.again_language.pack(side='left', padx=(8, 0))
 
+        views = ctk.CTkFrame(view, fg_color='transparent')
+        views.pack(fill='x', padx=16, pady=(10, 0))
+        self.view_btns = {}
+        for mode, text, width in (('transcript', 'Transcrição', 104), ('analysis', 'Análise', 84)):
+            button = self._button(views, text, lambda m=mode: self._set_view(m), width=width)
+            button.pack(side='left', padx=(0, 6))
+            self.view_btns[mode] = button
+        self.analysis_btn = self._button(views, 'Analisar', self._analysis_action, width=130)
+        self.analysis_btn.pack(side='right')
+        self.analysis_note = ctk.CTkLabel(views, text='', text_color=MUTED, font=(self.host.FONT_UI, 11),
+                                          anchor='w', justify='left', wraplength=300)
+        self.analysis_note.pack(side='left', fill='x', expand=True, padx=(6, 8))
+
         self.transcript = tk.Text(view, bg=BG, fg=INK, insertbackground=INK, relief='flat', wrap='word',
                                   font=(self.host.FONT_UI, 12), padx=12, pady=10, cursor='hand2',
                                   highlightthickness=0, spacing3=8)
-        self.transcript.pack(fill='both', expand=True, padx=16, pady=12)
+        self.transcript.pack(fill='both', expand=True, padx=16, pady=(8, 12))
         self.transcript.tag_configure('time', foreground=MUTED, font=(self.host.FONT_MONO, 11))
+        self.transcript.tag_configure('head', foreground=INK, font=(self.host.FONT_DISPLAY, 15), spacing1=6)
+        self.transcript.tag_configure('bold', font=(self.host.FONT_UI, 12, 'bold'))
+        self.transcript.tag_configure('stamp', foreground=WAVE_PC, font=(self.host.FONT_MONO, 11))
+        self.transcript.tag_configure('note', foreground=MUTED, font=(self.host.FONT_UI, 11))
+        self.transcript.tag_configure('gap', font=(self.host.FONT_UI, 3), spacing3=0)  # respiro curto entre blocos
         self.transcript.tag_configure('now', background='#f6e7d8')
         for i, color in enumerate(SPEAKER_COLORS):
             self.transcript.tag_configure(f'who{i}', foreground=color, font=(self.host.FONT_UI, 12, 'bold'))
         self.transcript.bind('<Button-1>', self._click_line)
         self.transcript.configure(state='disabled')
-        ctk.CTkLabel(view, text='Clique numa linha para ouvir dali. Renomeie quem falou nos campos acima.',
-                     text_color=MUTED, font=(self.host.FONT_UI, 10), anchor='w').pack(fill='x', padx=16, pady=(0, 8))
+        self.hint = ctk.CTkLabel(view, text=HINT['transcript'], text_color=MUTED, font=(self.host.FONT_UI, 10),
+                                 anchor='w')
+        self.hint.pack(fill='x', padx=16, pady=(0, 8))
         return view
 
     def _show(self, view):
@@ -327,6 +382,8 @@ class MeetingPanel(ctk.CTkFrame):
         self.player.stop()
         if self.abort is not None:
             self.abort.set()
+        for job in self.analysis_jobs.values():
+            job['abort'].set()
 
     # -- gravacao ------------------------------------------------------------
     def start(self):
@@ -344,6 +401,10 @@ class MeetingPanel(ctk.CTkFrame):
                     self.sources.append(rec.Source(device))
             mic, pc, _ = rec.raw_paths()
             self.started = datetime.now()
+            if hasattr(self, 'agenda'):
+                if self.folder is not None:
+                    self._new()
+                self.invitation = self.agenda.freeze()
             self._write_state()
             self.sources[0].start_recording(mic)
             self.sources[1].start_recording(pc)
@@ -354,10 +415,14 @@ class MeetingPanel(ctk.CTkFrame):
             # sem pendente antes desta tentativa: o que ficou na pasta e so dela, nao uma queda
             for path in rec.raw_paths():
                 Path(path).unlink(missing_ok=True)
+            if hasattr(self, 'agenda'):
+                self.agenda.unfreeze()
             message = f'ERRO ao iniciar reuniao: {error}'
             self.ready_status.configure(text=message)
             return 'err ' + message.replace('\n', ' ') + '\n'
         self.recording, self.paused = True, False
+        if hasattr(self, 'agenda'):
+            self.agenda.started()
         self.elapsed, self.resumed_at = 0.0, time.monotonic()
         self.start_btn.pack_forget()
         self.pause_btn.configure(text='Pausar')
@@ -373,7 +438,8 @@ class MeetingPanel(ctk.CTkFrame):
         title = self.title_entry.get().strip() or f'Reunião {self.started:%H:%M}'
         rec.raw_paths()[2].write_text(json.dumps({
             'title': title, 'started_at': self.started.isoformat(timespec='seconds'),
-            'language': self.language.get(), 'voices': self.voices.get()}, ensure_ascii=False), encoding='utf-8')
+            'language': self.language.get(), 'voices': self.voices.get(),
+            'calendar': self.invitation}, ensure_ascii=False), encoding='utf-8')
 
     def pause(self):
         if not self.recording:
@@ -403,6 +469,9 @@ class MeetingPanel(ctk.CTkFrame):
         for source in self.sources:
             source.stop_recording()
         self.recording = False
+        if hasattr(self, 'agenda'):
+            self.agenda.unfreeze()
+            self.agenda.reset()
         self.pause_btn.pack_forget()
         self.stop_btn.pack_forget()
         self.pill_btn.pack_forget()
@@ -435,6 +504,7 @@ class MeetingPanel(ctk.CTkFrame):
                                         'duration_secs': info['duration_secs'],
                                         'language': info.get('language', 'pt'), 'imported': None,
                                         'speakers': None, 'voices': info.get('voices', True),
+                                        'calendar': info.get('calendar'),
                                         'names': {}, 'lines': []})
             mic, pc, _ = rec.raw_paths()
             rec.export(mic, pc, folder)
@@ -527,11 +597,14 @@ class MeetingPanel(ctk.CTkFrame):
         for line in transcript.lines:
             line.text, _ = transcriber.library.apply(line.text)  # Biblioteca tambem vale aqui
         manifest.pop('error', None)
+        if manifest.get('analysis'):
+            manifest['analysis']['stale'] = True  # era de outra transcricao; a nova sai em seguida
         manifest.update(duration_secs=transcript.duration_secs, language=language,
                         detected_language=transcript.language, engine=self.job_engine,
                         model=config.label if config else None,
                         transcribe_s=round(time.perf_counter() - started, 1),
                         lines=[vars(line) for line in transcript.lines])
+        calendar.suggest_names(manifest)
         rec.write_manifest(folder, manifest)
         self._write_markdown(folder, manifest)
         return folder
@@ -542,7 +615,8 @@ class MeetingPanel(ctk.CTkFrame):
                                         manifest.get('duration_secs', 0))
         started = datetime.fromisoformat(manifest['started_at'])
         text = meeting.to_markdown(manifest['title'], f'{started:%d/%m/%Y %H:%M}', transcript,
-                                   manifest.get('names') or {})
+                                   manifest.get('names') or {}, invitation=manifest.get('calendar'),
+                                   suggested=bool(manifest.get('suggested_guest')))
         (Path(folder) / rec.TRANSCRIPT).write_text(text, encoding='utf-8')
 
     def _cancel_job(self):
@@ -558,8 +632,9 @@ class MeetingPanel(ctk.CTkFrame):
         self.manifest['language'] = self.again_language.get()
         rec.write_manifest(folder, self.manifest)
         engine = ENGINE_VALUES.get(self.again_engine.get(), self.selected_engine())
-        self._run_job(f'Transcrevendo de novo com {self.again_engine.get().split(" · ")[0]}...',
-                      lambda: self._transcribe_folder(folder), engine)
+        if self._run_job(f'Transcrevendo de novo com {self.again_engine.get().split(" · ")[0]}...',
+                         lambda: self._transcribe_folder(folder), engine):
+            self._cancel_analysis(folder)  # era da transcricao antiga; a nova pede outra ao terminar
 
     def import_file(self):
         if self.recording or self.abort is not None:
@@ -571,7 +646,9 @@ class MeetingPanel(ctk.CTkFrame):
             return
         source = Path(path)
         started = datetime.fromtimestamp(source.stat().st_mtime)
-        title = self.title_entry.get().strip() or source.stem
+        title = self.title_entry.get().strip()
+        if not title or title == self.agenda.generated:
+            title = source.stem
         speakers = self.speakers.get()
         language = self.language.get()
 
@@ -619,8 +696,15 @@ class MeetingPanel(ctk.CTkFrame):
         language = meeting.LANGUAGES.get(m.get('detected_language') or m.get('language'), m.get('language'))
         extra = f' · {m["model"]}' if m.get('model') else ''
         took = f' · transcrito em {m["transcribe_s"]:.0f} s' if m.get('transcribe_s') else ''
+        invite = m.get('calendar') or {}
+        guests = invite.get('guests', [])
+        detail = '\nConvite · ' + ', '.join(guests[:5]) if guests else ''
+        if len(guests) > 5:
+            detail += f' +{len(guests) - 5}'
+        if m.get('suggested_guest'):
+            detail += '  ·  Nome sugerido pelo convite'
         self.done_meta.configure(text=f'{started:%d/%m/%Y %H:%M} · {meeting.clock(m.get("duration_secs", 0) * 1000)}'
-                                      f' · {language}{extra}{took}')
+                                      f' · {language}{extra}{took}{detail}')
         for child in self.names_frame.winfo_children():
             child.destroy()
         self.name_vars = {}
@@ -628,19 +712,30 @@ class MeetingPanel(ctk.CTkFrame):
         names = m.get('names') or {}
         for i, label in enumerate(labels):
             var = tk.StringVar(value=names.get(label, label))
-            entry = ctk.CTkEntry(self.names_frame, textvariable=var, width=112, height=28, font=self.font,
-                                 fg_color=FIELD, border_color=SPEAKER_COLORS[i % len(SPEAKER_COLORS)],
-                                 text_color=INK)
-            entry.grid(row=i // 4, column=i % 4, padx=(0, 6), pady=(0, 4), sticky='w')
+            if guests and label.startswith('Remoto'):
+                entry = ComboBox(self.names_frame, variable=var, values=[label, *guests], width=142,
+                                 height=30, font=self.font, fg_color=FIELD, text_color=INK,
+                                 border_color=SPEAKER_COLORS[i % len(SPEAKER_COLORS)],
+                                 button_color=FIELD_HOVER, button_hover_color=BORDER,
+                                 dropdown_fg_color=BG, dropdown_text_color=INK,
+                                 command=lambda _: self._apply_names())
+            else:
+                entry = ctk.CTkEntry(self.names_frame, textvariable=var, width=112, height=28, font=self.font,
+                                     fg_color=FIELD, border_color=SPEAKER_COLORS[i % len(SPEAKER_COLORS)],
+                                     text_color=INK)
+                _select_on_focus(entry)
+            columns = 3 if guests else 4
+            entry.grid(row=i // columns, column=i % columns, padx=(0, 6), pady=(0, 4), sticky='w')
             entry.bind('<Return>', lambda _e: self._apply_names())
             entry.bind('<FocusOut>', lambda _e: self._apply_names())
-            _select_on_focus(entry)
             self.name_vars[label] = var
         if self.name_vars:
             self.names_frame.pack(fill='x', padx=16, pady=(8, 0), before=self.done_actions)
         else:
             self.names_frame.pack_forget()
-        self._render_transcript()
+        fresh = m.get('analysis') and not m['analysis'].get('stale') and (self.folder / analysis.FILE).is_file()
+        self.view_mode = 'analysis' if fresh else 'transcript'
+        self._render()
         self._show(self.done_view)
 
     def _render_transcript(self):
@@ -673,9 +768,12 @@ class MeetingPanel(ctk.CTkFrame):
         if names == (self.manifest.get('names') or {}):
             return
         self.manifest['names'] = names
+        self.manifest['edited_names'] = True
+        if self.manifest.pop('suggested_guest', None):
+            self.done_meta.configure(text=self.done_meta.cget('text').replace('  ·  Nome sugerido pelo convite', ''))
         rec.write_manifest(self.folder, self.manifest)
         self._write_markdown(self.folder, self.manifest)
-        self._render_transcript()
+        self._render()
 
     def _rename(self):
         title = self.done_title.get().strip()
@@ -683,17 +781,23 @@ class MeetingPanel(ctk.CTkFrame):
             return
         self.player.stop()
         self.manifest['title'] = title
+        old = self.folder
         self.folder = rec.rename_meeting(self.folder, title)
+        self._analysis_moved(old, self.folder)
         rec.write_manifest(self.folder, self.manifest)
         self._write_markdown(self.folder, self.manifest)
         self._refresh_list()
 
     def _copy(self):
-        text = (self.folder / rec.TRANSCRIPT).read_text(encoding='utf-8')
+        what, name = ('Análise', analysis.FILE) if self.view_mode == 'analysis' else ('Transcrição', rec.TRANSCRIPT)
+        try:
+            text = (self.folder / name).read_text(encoding='utf-8')
+        except OSError:
+            what, text = 'Transcrição', (self.folder / rec.TRANSCRIPT).read_text(encoding='utf-8')
         meta = self.done_meta.cget('text')
 
         def done(ok):
-            self.done_meta.configure(text=f'✓ Transcrição copiada ({len(text)} caracteres).' if ok
+            self.done_meta.configure(text=f'✓ {what} copiada ({len(text)} caracteres).' if ok
                                      else 'Não deu pra copiar: wl-copy/xclip falhou.')
             self.after(1600, lambda: self.done_meta.configure(text=meta))
         self.host._copy_text(text, done)
@@ -713,7 +817,15 @@ class MeetingPanel(ctk.CTkFrame):
             self.player.play(audio, ms)
 
     def _click_line(self, event):
-        row = int(self.transcript.index(f'@{event.x},{event.y}').split('.')[0])
+        index = self.transcript.index(f'@{event.x},{event.y}')
+        if self.view_mode == 'analysis':
+            span = self.transcript.tag_prevrange('stamp', f'{index}+1c')
+            if span and self.transcript.compare(span[0], '<=', index) and self.transcript.compare(index, '<', span[1]):
+                ms = analysis.stamp_ms(self.transcript.get(*span))
+                if ms is not None:
+                    self._play_from(ms)
+            return
+        row = int(index.split('.')[0])
         for line_row, start_ms in reversed(self.line_at):
             if line_row <= row:
                 self._play_from(start_ms)
@@ -724,7 +836,7 @@ class MeetingPanel(ctk.CTkFrame):
             return
         self.player.stop()
         self.folder = self.manifest = None
-        self.title_entry.delete(0, 'end')
+        self.agenda.reset()
         self._show(self.ready_view)
         self._set_ready_text()
 
@@ -799,6 +911,169 @@ class MeetingPanel(ctk.CTkFrame):
         finally:
             menu.grab_release()
 
+    # -- analise com IA ------------------------------------------------------
+    def _render(self):
+        if self.view_mode == 'analysis':
+            self._render_analysis()
+        else:
+            self._render_transcript()
+        self._refresh_analysis()
+
+    def _analysis_job(self, folder=None):
+        """Numero da analise em curso desta pasta (a aberta, se nenhuma), ou None."""
+        folder = folder or self.folder
+        for number, job in self.analysis_jobs.items():
+            if folder is not None and job['folder'] == Path(folder):
+                return number
+        return None
+
+    def _read_analysis(self):
+        try:
+            return (self.folder / analysis.FILE).read_text(encoding='utf-8')
+        except OSError:
+            return ''
+
+    def _render_analysis(self):
+        m = self.manifest
+        text = self.transcript
+        text.configure(state='normal')
+        text.delete('1.0', 'end')
+        self.line_at = []  # sem linhas de fala: o destaque do audio nao marca nada aqui
+        content = self._read_analysis()
+        if content:
+            for piece, style in analysis.segments(content):
+                text.insert('end', piece, style or ())
+        elif self._analysis_job() is not None:
+            text.insert('end', f'Analisando com {analysis.label()}...\n\nA transcrição já está pronta na outra aba; '
+                               'a análise aparece aqui quando chegar.', 'note')
+        elif m.get('analysis_error'):
+            text.insert('end', f'A análise falhou: {m["analysis_error"]}\n\nA transcrição está salva. '
+                               'Use "Analisar" para tentar de novo.')
+        elif not m['lines']:
+            text.insert('end', 'Sem fala transcrita para analisar.')
+        else:
+            text.insert('end', 'Esta reunião ainda não tem análise. Use "Analisar" para pedir uma ao '
+                               f'{analysis.label()}: o texto da transcrição vai para o Gemini, pelo agy.')
+        text.configure(state='disabled')
+
+    def _refresh_analysis(self):
+        """Botoes e nota da linha Transcricao | Analise, conforme o estado da reuniao aberta."""
+        if self.manifest is None:
+            return
+        for mode, button in self.view_btns.items():
+            active = mode == self.view_mode
+            button.configure(fg_color=ACCENT if active else FIELD_HOVER, text_color=GRAPHITE if active else INK,
+                             hover_color=ACCENT_HOVER if active else '#e4e0d5')
+        self.hint.configure(text=HINT[self.view_mode])
+        info = self.manifest.get('analysis') or {}
+        running = self._analysis_job() is not None
+        has_file = (self.folder / analysis.FILE).is_file()
+        if running:
+            note, action = f'Analisando com {analysis.label()}...', 'Cancelar análise'
+        elif self.manifest.get('analysis_error'):
+            note, action = f'Análise falhou: {self.manifest["analysis_error"]}', 'Analisar de novo'
+        elif has_file:
+            try:
+                when = f' · {datetime.fromisoformat(info["at"]):%d/%m %H:%M}'
+            except (KeyError, TypeError, ValueError):
+                when = ''
+            took = f' · {info["seconds"]:.0f} s' if info.get('seconds') else ''
+            note = f'{analysis.label(info.get("model"))}{when}{took}' if info else ''
+            if info.get('stale'):
+                note += ' · de antes de refazer a transcrição'
+            action = 'Refazer análise'
+        else:
+            note, action = '', 'Analisar'
+        self.analysis_note.configure(text=note)
+        self.analysis_btn.configure(text=action, state='normal' if running or self.manifest.get('lines')
+                                    else 'disabled')
+
+    def _set_view(self, mode):
+        if self.manifest is None or mode == self.view_mode:
+            return
+        self.view_mode = mode
+        self._render()
+
+    def _analysis_action(self):
+        if self._analysis_job() is not None:
+            self._cancel_analysis(self.folder)
+            self._render()
+        else:
+            self._analyze()
+
+    def _analyze(self, auto=False):
+        """Pede a analise da reuniao aberta ao Gemini (pelo agy), numa thread. `auto`: veio do
+        fim da transcricao, nao de um clique; quando chega, a tela muda sozinha pra ela."""
+        if self.manifest is None or not self.manifest.get('lines'):
+            return
+        folder = self.folder
+        self._cancel_analysis(folder)
+        self.analysis_seq += 1
+        number = self.analysis_seq
+        job = self.analysis_jobs[number] = {'folder': folder, 'abort': threading.Event(), 'auto': auto}
+        # copia: a pessoa pode renomear falantes ou abrir outra reuniao enquanto o modelo pensa
+        snapshot = {key: self.manifest.get(key) for key in ('title', 'started_at', 'duration_secs', 'calendar')}
+        snapshot.update(lines=list(self.manifest['lines']), names=dict(self.manifest.get('names') or {}))
+        self.manifest.pop('analysis_error', None)
+
+        def work():
+            started = time.perf_counter()
+            text = error = None
+            try:
+                text = analysis.analyze(snapshot, abort=job['abort'])
+            except analysis.Cancelled:
+                pass
+            except analysis.AnalysisError as failure:
+                error = str(failure)
+            except Exception as failure:  # extra nunca derruba a reuniao: o motivo vai pra tela
+                error = f'{type(failure).__name__}: {failure}'
+            self.events.put(('analysis', (number, text, error, round(time.perf_counter() - started, 1))))
+
+        threading.Thread(target=work, name='sussurro-analise', daemon=True).start()
+        if not auto:
+            self.view_mode = 'analysis'
+        self._render()
+
+    def _cancel_analysis(self, folder):
+        number = self._analysis_job(folder)
+        if number is not None:
+            self.analysis_jobs.pop(number)['abort'].set()  # o resultado que chegar depois e ignorado
+
+    def _analysis_moved(self, old, new):
+        """A pasta mudou de nome ou de lugar (titulo automatico, arquivar): a analise em curso vai junto."""
+        for job in self.analysis_jobs.values():
+            if job['folder'] == Path(old):
+                job['folder'] = Path(new)
+
+    def _analysis_done(self, number, text, error, seconds):
+        job = self.analysis_jobs.pop(number, None)
+        if job is None:
+            return  # cancelada, ou a transcricao foi refeita no meio
+        folder = job['folder']
+        is_open = self.folder is not None and folder == self.folder and self.manifest is not None
+        try:
+            manifest = self.manifest if is_open else rec.read_manifest(folder)
+            if text:
+                (folder / analysis.FILE).write_text(analysis.document(text), encoding='utf-8')
+                manifest['analysis'] = {'model': analysis.MODEL, 'seconds': seconds,
+                                        'at': datetime.now().isoformat(timespec='seconds')}
+                manifest.pop('analysis_error', None)
+            elif error:
+                manifest['analysis_error'] = error
+            else:
+                return  # abortada pelo fechamento do app
+            rec.write_manifest(folder, manifest)
+        except (OSError, ValueError) as failure:  # pasta apagada ou disco cheio: nada a mostrar
+            if is_open:
+                self.manifest['analysis_error'] = f'não deu pra gravar a análise: {failure}'
+                self._render()
+            return
+        if is_open:
+            # chegou sozinha: mostra, a menos que a pessoa esteja ouvindo e seguindo as linhas
+            if text and job['auto'] and not self.player.playing():
+                self.view_mode = 'analysis'
+            self._render()
+
     # -- arquivar, apagar e titulo -------------------------------------------
     def _is_archived(self, folder):
         return folder is not None and Path(folder).parent.name == rec.ARCHIVE
@@ -827,6 +1102,7 @@ class MeetingPanel(ctk.CTkFrame):
         except OSError as error:
             self.side_note.configure(text=f'Não deu pra arquivar: {error}')
             return
+        self._analysis_moved(folder, target)
         if was_open:
             self.player.stop()
             self.folder = target
@@ -844,6 +1120,7 @@ class MeetingPanel(ctk.CTkFrame):
         if not messagebox.askyesno('Apagar reunião', f'Apagar "{title}"?\n\nO áudio e a transcrição vão '
                                    'para a lixeira.', parent=self, icon='warning'):
             return
+        self._cancel_analysis(folder)
         self._forget_if_open(folder)
         try:
             trashed = rec.delete_meeting(folder)
@@ -962,7 +1239,9 @@ class MeetingPanel(ctk.CTkFrame):
             self.transcript.tag_add('now', f'{current}.0', f'{current}.end')
 
     def _handle(self, kind, value):
-        if kind == 'stage':
+        if kind == 'calendar':
+            self.agenda.received(value)
+        elif kind == 'stage':
             self.work_stage.configure(text=value)
         elif kind == 'progress':
             self.work_bar.set(max(0.0, min(1.0, value)))
@@ -974,10 +1253,15 @@ class MeetingPanel(ctk.CTkFrame):
         elif kind == 'done':
             self.abort = None
             self.open_meeting(value)
-            if titles.is_default_title(self.manifest.get('title')) and self.manifest.get('lines'):
+            if (not self.manifest.get('calendar') and titles.is_default_title(self.manifest.get('title'))
+                    and self.manifest.get('lines')):
                 self._suggest_title(quiet=True)
+            if self.auto_analysis.get() and self.manifest.get('lines'):
+                self._analyze(auto=True)
         elif kind == 'title':
             self._apply_suggested(*value)
+        elif kind == 'analysis':
+            self._analysis_done(*value)
         elif kind in ('cancelled', 'error'):
             self.abort = None
             self._show(self.ready_view)

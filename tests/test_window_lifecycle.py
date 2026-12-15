@@ -18,8 +18,10 @@ import app
 def ui_fixture(root):
     ui = app.App.__new__(app.App)
     ui.root = root
+    ui.start_in_tray = False
+    ui._capture_kind = None
     ui.compare_panel = Mock()
-    ui.meeting_panel = Mock()
+    ui.meeting_panel = Mock(recording=False, elapsed=0)
     ui.meeting_pill = None
     ui.status = Mock()
     ui.bar = Mock()
@@ -82,12 +84,27 @@ class WindowLifecycleTests(unittest.TestCase):
         with patch.object(app, 'IS_WIN', False):
             app.App._quit(ui)
         ui.transcriber.cancel.assert_called_once_with(from_processing=True)
-        ui.bar.hide.assert_called_once()
+        ui.bar.hide.assert_not_called()
         ui.root.destroy.assert_called_once()
 
 
 @unittest.skipUnless(os.environ.get('SUSSURRO_TEST_TK') == '1', 'Tk isolado opt-in')
 class HiddenWindowTkTests(unittest.TestCase):
+    def test_quit_after_recorder_bar_was_destroyed(self):
+        root = tk.Tk()
+        ui = ui_fixture(root)
+        bar_window = tk.Toplevel(root)
+        bar_window.destroy()
+        ui.bar.hide.side_effect = bar_window.withdraw
+
+        try:
+            app.App._quit(ui)
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
     def test_wm_close_ends_app_and_socket(self):
         root = tk.Tk()
         ui = ui_fixture(root)

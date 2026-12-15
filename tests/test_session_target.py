@@ -185,6 +185,58 @@ class SessionTargetTests(unittest.TestCase):
             self.assertEqual(delivered, [('initial', 'ctrl_v')])
             click.assert_not_called()
 
+    def test_scratchpad_window_keeps_focus_and_receives_paste_without_hitting_underneath(self):
+        underneath = {
+            'address': 'underneath', 'class': 'google-chrome', 'mapped': True,
+            'at': [0, 0], 'size': [800, 600],
+            'workspace': {'address': '1', 'id': 1, 'type': 'normal', 'name': '1'},
+        }
+        scratchpad = {
+            'address': 'scratchpad', 'class': 'com.t3tools.T3Code', 'mapped': True,
+            'at': [0, 0], 'size': [800, 600],
+            'workspace': {'address': 'special:scratchpad', 'type': 'special', 'name': 'special:scratchpad'},
+        }
+        monitors = [{
+            'x': 0, 'y': 0, 'width': 800, 'height': 600,
+            'activeWorkspace': {'address': '1', 'id': 1, 'type': 'normal', 'name': '1'},
+            'specialWorkspace': {'address': 'special:scratchpad', 'type': 'special', 'name': 'special:scratchpad'},
+        }]
+        state = {'cursor': (200, 200), 'active': scratchpad, 'clients': [underneath, scratchpad]}
+        h = Hypr()
+        h.available = True
+
+        def query(cmd):
+            if cmd == 'clients':
+                return state['clients']
+            if cmd == 'monitors':
+                return monitors
+            if cmd == 'activewindow':
+                return state['active']
+            if cmd == 'cursorpos':
+                return dict(zip(('x', 'y'), state['cursor']))
+            raise AssertionError(cmd)
+
+        with patch.object(threading.Thread, 'start'), patch.object(app.keyboard, 'Controller'):
+            t = app.Transcriber(queue.Queue(), queue.Queue())
+        deliveries = []
+        with patch.object(app, '_hypr', return_value=h), \
+             patch.object(h, '_query', side_effect=query), \
+             patch.object(h, 'focus_window', side_effect=AssertionError('nao deve trocar o foco')) as focus, \
+             patch.object(app, 'IS_WIN', False), \
+             patch.object(app.time, 'sleep'), \
+             patch.object(app, '_perf'), \
+             patch.object(app, 'click_at_cursor') as click, \
+             patch.object(t, '_open_stream'), \
+             patch.object(app, 'set_clipboard_text', return_value=True), \
+             patch.object(t, '_send_paste_key', side_effect=lambda strategy:
+                          deliveries.append((state['active']['address'], strategy)) or True):
+            t.start(None, True)
+            self.assertEqual(t._session_target, {'address': 'scratchpad'})
+            t._paste('ditado no scratchpad')
+            self.assertEqual(deliveries, [('scratchpad', 'ctrl_v')])
+            focus.assert_not_called()
+            click.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

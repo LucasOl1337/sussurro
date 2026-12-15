@@ -223,6 +223,34 @@ class WindowAtCursorTests(unittest.TestCase):
         h._query = lambda cmd: [regular, special] if cmd == 'clients' else monitors
         self.assertEqual(h.window_at(300, 300)['address'], 'special')
 
+    def test_special_workspace_without_numeric_id_covers_regular_workspace(self):
+        """Hyprland 0.57+ (Omarchy 4.5) omite `id` em special workspaces e usa `address`/`name`."""
+        h = Hypr()
+        h.available = True
+        common = dict(mapped=True, hidden=False, floating=False,
+                      at=[1082, 32], size=[1516, 822])
+        regular = dict(
+            common, address='0xregular',
+            workspace={'address': '1', 'id': 1, 'type': 'normal', 'name': '1'},
+            focusHistoryID=1, **{'class': 'google-chrome'},
+        )
+        scratchpad = dict(
+            common, address='0xscratch',
+            workspace={'address': 'special:scratchpad', 'type': 'special', 'name': 'special:scratchpad'},
+            focusHistoryID=0, **{'class': 'com.t3tools.T3Code'},
+        )
+        monitors = [{
+            'x': 1072, 'y': 0, 'width': 1920, 'height': 1080, 'scale': 1.25,
+            'activeWorkspace': {'address': '1', 'id': 1, 'type': 'normal', 'name': '1'},
+            'specialWorkspace': {'address': 'special:scratchpad', 'type': 'special', 'name': 'special:scratchpad'},
+        }]
+        h._query = lambda cmd: [regular, scratchpad] if cmd == 'clients' else monitors
+        self.assertEqual(h.window_at(1400, 400)['address'], '0xscratch')
+
+        # Com o scratchpad fechado (`address`/`name` vazios), volta a pegar o workspace normal.
+        monitors[0]['specialWorkspace'] = {'address': '', 'type': '', 'name': ''}
+        self.assertEqual(h.window_at(1400, 400)['address'], '0xregular')
+
     def test_failed_focus_is_not_reported_as_success(self):
         h = Hypr()
         h.available = True
